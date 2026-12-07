@@ -26,7 +26,7 @@ python3.11 -m venv .venv-sheetsage2
 .venv-sheetsage2/bin/hf download m-a-p/SheetSage2 --revision 24154de28aa6ca3539ae9d87b13364cae2ba2ca2 \
   --local-dir models/SheetSage2
 .venv-sheetsage2/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 \
-  --index-url https://download.pytorch.org/whl/cu126
+  --index-url https://download.pytorch.org/whl/cu128   # cu128: RTX 50 (Blackwell) needs it
 .venv-sheetsage2/bin/python -m pip install -r models/SheetSage2/requirements.txt
 ```
 
