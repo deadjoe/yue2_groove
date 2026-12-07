@@ -11,7 +11,10 @@ torch==2.14.1
 # classes and weight loading only, and 5.24.1 produces bit-identical weights, logits,
 # sampled tokens, latents and audio. 5.24.1 is the newest release whose Hub range
 # (huggingface-hub < 3, >= 1.31) also satisfies Gradio 6.17.3 (huggingface-hub < 2).
-transformers==5.24.1
+# 5.21+ needs Python >= 3.11; Pinokio's environment is Python 3.10, which gets 5.20.2,
+# the newest release that still supports it (same Hub range, also bit-identical).
+transformers==5.24.1; python_version >= "3.11"
+transformers==5.20.2; python_version < "3.11"
 huggingface-hub==1.33.0
 # YuE2 declares accelerate but never imports it, and transformers does not need it
 # for this loading path; an impossible marker keeps it out of the environment.

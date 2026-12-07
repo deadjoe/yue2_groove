@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yue2-groove"
-version = "1.0.13"
+version = "1.0.14"
 description = "YUE2 // GROOVE: an unofficial Gradio web UI for YuE2 song generation"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -60,7 +60,8 @@ yue2_groove = ["static/*", "examples/*.abc", "vendor/*.py"]
 override-dependencies = [
     "torch==2.14.1; sys_platform == 'darwin'",
     "torch==2.10.0; sys_platform != 'darwin'",
-    "transformers==5.24.1",
+    "transformers==5.24.1; python_version >= '3.11'",
+    "transformers==5.20.2; python_version < '3.11'",
     "huggingface-hub==1.33.0",
     "accelerate; sys_platform == 'never'",
     "soundfile==0.14.0",

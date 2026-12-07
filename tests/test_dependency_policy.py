@@ -68,7 +68,16 @@ def test_transformers_5_replaces_upstream_pin_and_accelerate_stays_out():
         ]
     for where, overrides in sources.items():
         named = {r.name: r for r in overrides}
-        assert str(named["transformers"].specifier) == "==5.24.1", where
+        # transformers 5.21+ needs Python >= 3.11; Pinokio's environment is Python 3.10, so
+        # every supported Python (requires-python >= 3.10) must get exactly one release that
+        # installs on it: 5.20.2 is the newest that still supports 3.10.
+        expected = {"3.10": "==5.20.2", "3.11": "==5.24.1", "3.12": "==5.24.1", "3.13": "==5.24.1"}
+        pins = [r for r in overrides if r.name == "transformers"]
+        for python, specifier in expected.items():
+            chosen = [
+                str(r.specifier) for r in pins if r.marker.evaluate({"python_version": python})
+            ]
+            assert chosen == [specifier], (where, python, chosen)
         # the newest Hub that both transformers 5.24.1 and Gradio 6.17.3 accept
         assert str(named["huggingface-hub"].specifier) == "==1.33.0", where
         accelerate = named["accelerate"]
