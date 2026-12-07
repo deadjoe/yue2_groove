@@ -30,7 +30,7 @@ def test_macos_torch_requirement_and_uv_overrides_agree():
             assert "2.10.0" not in effective[0].specifier
     macos = (root / "overrides/macos.txt").read_text(encoding="utf-8")
     assert "torch==2.14.1" in macos.splitlines()
-    assert any(r.name == "huggingface-hub" and "0.36.2" in r.specifier for r in overrides)
+    assert any(r.name == "huggingface-hub" and "1.33.0" in r.specifier for r in overrides)
 
 
 def test_runtime_overrides_match_install_files():
@@ -50,6 +50,30 @@ def test_runtime_overrides_match_install_files():
         for platform in ("macos", "linux"):
             lines = (root / "overrides" / f"{platform}.txt").read_text().splitlines()
             assert f"{name}{expected}" in lines
+
+
+def test_transformers_5_replaces_upstream_pin_and_accelerate_stays_out():
+    """YuE2 pins transformers 4.57.6 (no 4.x fixes for its advisories) and accelerate,
+    which it never imports. Both uv entry points must carry the same replacement."""
+    tomllib = pytest.importorskip("tomllib")
+    root = Path(__file__).resolve().parents[1]
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    sources = {
+        "pyproject.toml": [Requirement(s) for s in project["tool"]["uv"]["override-dependencies"]],
+    }
+    for platform in ("macos", "linux"):
+        lines = (root / "overrides" / f"{platform}.txt").read_text().splitlines()
+        sources[platform] = [
+            Requirement(line) for line in lines if line.strip() and not line.startswith("#")
+        ]
+    for where, overrides in sources.items():
+        named = {r.name: r for r in overrides}
+        assert str(named["transformers"].specifier) == "==5.24.1", where
+        # the newest Hub that both transformers 5.24.1 and Gradio 6.17.3 accept
+        assert str(named["huggingface-hub"].specifier) == "==1.33.0", where
+        accelerate = named["accelerate"]
+        for platform in ("darwin", "linux", "win32"):
+            assert not accelerate.marker.evaluate({"sys_platform": platform}), where
 
 
 def test_docker_sheetsage_installs_ignore_main_project_overrides():
