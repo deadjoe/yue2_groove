@@ -192,6 +192,11 @@ def test_details_and_html_render(tmp_path: Path) -> None:
     assert "data-bb-play" in player and "data-bb-back" in player and "data-bb-viz" in player
     assert "data-bb-hue" in player
     assert "a%20b.flac" in player
+    # issue #15: the work's FLAC can be saved from the Library, under the work's name
+    assert 'class="bb-pdl" href="/gradio_api/file=/tmp/a%20b.flac" download="tmp.flac"' in player
+    named = lib.player_html("/runs/x/audio.flac", 'My "song": v2/final?')
+    assert 'download="My _song_ v2_final.flac"' in named
+    assert lib.download_name("..") == "audio.flac"
 
 
 def test_rename_guards_and_prefix(tmp_path: Path) -> None:

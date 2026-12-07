@@ -283,8 +283,16 @@ def details(path) -> dict:
     }
 
 
-def player_html(audio_path: str) -> str:
+def download_name(name: str, suffix: str = ".flac") -> str:
+    """A file name for the browser's save dialog: the work's name, minus characters that
+    Windows, macOS or Linux refuse in file names."""
+    cleaned = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", str(name or "")).strip(" ._")
+    return (cleaned or "audio") + suffix
+
+
+def player_html(audio_path: str, name: str | None = None) -> str:
     src = "/gradio_api/file=" + quote(str(audio_path))
+    filename = download_name(name if name else Path(str(audio_path)).parent.name)
     return (
         '<div class="bb-player" data-bb-player>'
         f'<audio preload="metadata" src="{html.escape(src, quote=True)}"></audio>'
@@ -301,6 +309,9 @@ def player_html(audio_path: str) -> str:
         ' aria-label="Jump to the end" title="Jump to the end"></button>'
         '<button type="button" class="bb-phue" data-bb-hue'
         ' aria-label="Spectrum color" title="Spectrum color"></button>'
+        f'<a class="bb-pdl" href="{html.escape(src, quote=True)}"'
+        f' download="{html.escape(filename, quote=True)}"'
+        ' aria-label="Download the FLAC" title="Download the FLAC">FLAC</a>'
         '<span class="bb-ptime" data-bb-time>0:00 / 0:00</span>'
         "</div>"
         '<div class="bb-pseek" data-bb-seek>'
@@ -387,7 +398,7 @@ def render_info_html(item: dict, det: dict) -> str:
         )
 
     if det.get("audio"):
-        out.append(player_html(det["audio"]))
+        out.append(player_html(det["audio"], item.get("name")))
     elif item.get("pending"):
         out.append(
             '<div class="bb-lib-note">No audio yet — the run was interrupted before '

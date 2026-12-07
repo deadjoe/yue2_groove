@@ -253,6 +253,32 @@
       jumpTo(audio, dur ? dur - 0.05 : audio.currentTime);
     }
   });
+  // download: Gradio's file route answers with `Content-Disposition: inline;
+  // filename="audio.flac"`, which outranks the link's `download` name, so every
+  // work would save as audio.flac.  Fetch the bytes and save them under the
+  // work's name instead; if that fails, the browser opens the file itself.
+  document.addEventListener('click', function (event) {
+    var link = event.target && event.target.closest ? event.target.closest('[data-bb-player] a[download]') : null;
+    if (!link || !window.fetch || !window.URL || !URL.createObjectURL) return;
+    event.preventDefault();
+    var name = link.getAttribute('download') || 'audio.flac';
+    fetch(link.href).then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.blob();
+    }).then(function (blob) {
+      var url = URL.createObjectURL(blob);
+      var save = document.createElement('a');
+      save.href = url;
+      save.download = name;
+      save.style.display = 'none';
+      document.body.appendChild(save);
+      save.click();
+      save.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+    }).catch(function () {
+      window.location.href = link.href;
+    });
+  });
   // seek bar: a pointerdown starts the drag, the window finishes it
   var BB_SEEKING = null;
   function seekBar(seek, event) {

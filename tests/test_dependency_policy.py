@@ -98,7 +98,7 @@ def test_docker_sheetsage_installs_ignore_main_project_overrides():
         "uv --no-config pip install --python .venv-sheetsage2/bin/python" in line
         for line in installs
     )
-    assert "torch==2.8.0+cu126 torchaudio==2.8.0+cu126" in dockerfile
+    assert "torch==2.8.0+cu128 torchaudio==2.8.0+cu128" in dockerfile
     assert "import torch, torchaudio, transformers" in dockerfile
-    assert "torch.__version__ == torchaudio.__version__ == '2.8.0+cu126'" in dockerfile
+    assert "torch.__version__ == torchaudio.__version__ == '2.8.0+cu128'" in dockerfile
     assert "torchaudio.functional.resample" in dockerfile

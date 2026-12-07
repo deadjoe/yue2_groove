@@ -17,7 +17,7 @@ Two views, one kernel. **SONG** (the default) is the producer-facing director: o
 - **01 // GENERATE** — style + lyrics (+ optional ABC) → editable plan → full song (plan mode, seed, CFG, sampling)
 - **02 // COVER** — recording → SheetSage2 / MERT2 transcription → polish ABC → generate a cover
 - **03 // EDIT** — freeze baseline → edit score → check invariants → generate edited → compare
-- **04 // LIBRARY** — all works: play, rename, open in EDIT / COVER, durable run history
+- **04 // LIBRARY** — all works: play, download the FLAC (saved under the work's name), rename, open in EDIT / COVER, durable run history
 - **05 // TOOLS** · **06 // DECODE** · **07 // BATCH** — utilities, re-decode, batch jobs
 - **Settings rail** — device, dtype, backend (PyTorch or the optional GGUF engine), memory budget, ODE steps, models
 
@@ -322,7 +322,7 @@ python3.11 -m venv .venv-sheetsage2
 .venv-sheetsage2/bin/hf download m-a-p/SheetSage2 --revision 24154de28aa6ca3539ae9d87b13364cae2ba2ca2 \
   --local-dir models/SheetSage2
 .venv-sheetsage2/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 \
-  --index-url https://download.pytorch.org/whl/cu126
+  --index-url https://download.pytorch.org/whl/cu128   # cu128: RTX 50 (Blackwell) needs it
 .venv-sheetsage2/bin/python -m pip install -r models/SheetSage2/requirements.txt
 
 # in yue2_groove/.env (or pass --sheetsage-python on the command line)

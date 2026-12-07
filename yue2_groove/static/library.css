@@ -117,6 +117,13 @@
 .bb-pjump.bb-fwd { padding: 0 11px 0 4px; }
 .bb-pjump.bb-fwd::before { left: auto; right: 5px; border-width: 4px 0 4px 5px;
   border-color: transparent transparent transparent currentColor; }
+/* download: a small "FLAC" chip that saves the work's audio file */
+.bb-pdl { flex: 0 0 auto; height: 22px; padding: 0 7px; display: inline-flex; align-items: center;
+  border: 1px solid var(--bb-ink3); border-radius: 4px; background: var(--bb-panel);
+  color: var(--bb-ink3); font-size: 9.5px; line-height: 1; letter-spacing: .08em;
+  text-decoration: none; cursor: pointer; }
+.bb-pdl:hover { color: var(--bb-ink); border-color: var(--bb-ink); }
+.bb-pdl:active { background: var(--bb-well); }
 /* spectrum color: a dot in the current hue; a click moves to the next */
 .bb-phue { position: relative; flex: 0 0 auto; width: 22px; height: 22px; padding: 0;
   border: 1px solid var(--bb-ink3); border-radius: 4px; background: var(--bb-panel);
