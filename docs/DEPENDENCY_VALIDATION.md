@@ -10,7 +10,7 @@ override files and the project-mode uv overrides:
 
 | Package | YuE2 pin | Override | Why this version |
 |---|---|---|---|
-| transformers | 4.57.6 | 5.24.1 | No published advisories. 5.25+ needs huggingface-hub ≥ 2.4, which Gradio 6.17.3 (< 2) does not accept. |
+| transformers | 4.57.6 | 5.24.1 (Python ≥ 3.11), 5.20.2 (Python 3.10) | No published advisories. 5.25+ needs huggingface-hub ≥ 2.4, which Gradio 6.17.3 (< 2) does not accept. 5.21+ needs Python ≥ 3.11; Pinokio's environment is Python 3.10, so it gets 5.20.2 (same Hub range ≥ 1.31, < 3). |
 | huggingface-hub | 0.36.2 (ours) | 1.33.0 | The newest 1.x: inside both transformers 5.24.1 (≥ 1.31, < 3) and Gradio 6.17.3 (< 2). |
 | tokenizers | 0.22.2 (via transformers) | 0.23.3 (via transformers) | YuE2's text tokenizer is tiktoken; tokenizers is not on the generation path. |
 | accelerate | 1.13.0 | not installed | YuE2 declares it but never imports it, and transformers does not use it for this loading path. |
@@ -41,6 +41,25 @@ on Torch kernels, so the Transformers version should not change any computed val
   Transformers 5 expects a dict. The weekly `main` CI job is advisory and may go red.
 - **vLLM:** the optional `yue2-infer[fast]` backend (vLLM 0.19, not installed by this
   app) requires Transformers < 5 and is not supported with these overrides.
+
+## Python 3.10 (Pinokio) — 5.20.2 (2026-12-07, release 1.0.14)
+
+1.0.13 overrode Transformers to 5.24.1 for every Python, but 5.21+ requires Python ≥ 3.11
+and Pinokio's environment is Python 3.10 (conda base), so its **Update** failed to resolve
+(no change was installed; the app kept running on the old packages). 1.0.14 gives
+Python 3.10 Transformers 5.20.2, the newest release that still supports it, through
+`python_version` markers in both override files and the project uv overrides.
+
+- Resolution checked with `uv pip compile` for macOS arm64 (3.10 → 5.20.2, 3.12 → 5.24.1,
+  Torch 2.14.1), Linux and Windows (3.10 → 5.20.2, 3.12 → 5.24.1, Torch 2.10.0); Hub 1.33.0,
+  tokenizers 0.23.3, Gradio 6.17.3 and no Accelerate everywhere.
+- An existing Python 3.10 environment with Transformers 4.57.6 + Hub 0.36.2 + Accelerate
+  1.13.0 updates in place with the Pinokio command (`uv pip install -e ".[yue2,gguf]"
+  --overrides overrides/linux.txt`); a leftover Accelerate is harmless (never imported).
+- Python 3.10.20, Linux CPU, Torch 2.10.0: the tiny-model run above is **bit-identical** to
+  Transformers 4.57.6 in all 60 recorded arrays; the app suite passes (303 passed,
+  12 skipped).
+- `runtime-compat.yml` now runs every platform on Python 3.12 and 3.10.
 
 ## Real weights on Apple Silicon (2026-12-07)
 

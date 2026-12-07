@@ -23,7 +23,7 @@ every bundled and inline script (`tests/test_static_assets.py`).
 
 Use the existing `.venv/bin/python` for tests. `uv run` and `uv sync` can change
 installed packages before running a command. The project-level uv overrides keep
-macOS on Torch 2.14.1, Transformers on 5.24.1, Hub on 1.33.0, SoundFile on
+macOS on Torch 2.14.1, Transformers on 5.24.1 (5.20.2 on Python 3.10), Hub on 1.33.0, SoundFile on
 0.14.0 and safetensors on 0.8.0, and leave accelerate out, even when no override
 file is passed. Gradio is pinned to 6.17.3 in the
 package requirements; do not independently reinstall the latest Gradio. The matching
