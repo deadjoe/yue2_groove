@@ -1,3 +1,64 @@
+# Dependency update validation — Transformers 5 (2026-12)
+
+YuE2 `yue2-v0.1.6` (and upstream `main` as of `1116bea`) pins Transformers 4.57.6 and
+Accelerate 1.13.0. 4.57.6 is the last 4.x release: every published fix for its
+advisories (for example GHSA-29pf-2h5f-8g72, fixed in 5.3.0, and the `save_pretrained`
+path traversal fixed in 5.10.0) exists only in 5.x. Upstream issue
+[#289](https://github.com/multimodal-art-projection/YuE/issues/289) asks for new pins and
+has no reply yet. Like the macOS Torch pin, the replacement therefore lives in the
+override files and the project-mode uv overrides:
+
+| Package | YuE2 pin | Override | Why this version |
+|---|---|---|---|
+| transformers | 4.57.6 | 5.24.1 | No published advisories. 5.25+ needs huggingface-hub ≥ 2.4, which Gradio 6.17.3 (< 2) does not accept. |
+| huggingface-hub | 0.36.2 (ours) | 1.33.0 | The newest 1.x: inside both transformers 5.24.1 (≥ 1.31, < 3) and Gradio 6.17.3 (< 2). |
+| tokenizers | 0.22.2 (via transformers) | 0.23.3 (via transformers) | YuE2's text tokenizer is tiktoken; tokenizers is not on the generation path. |
+| accelerate | 1.13.0 | not installed | YuE2 declares it but never imports it, and transformers does not use it for this loading path. |
+
+YuE2 uses Transformers only for its model/config base classes and `from_pretrained`
+weight loading. Attention, sampling, the acoustic solver and the VAE are YuE2's own code
+on Torch kernels, so the Transformers version should not change any computed value.
+
+## Evidence (CPU, Linux, Python 3.12, Torch 2.10.0)
+
+- **Bit-identical outputs.** A random-weight YuE2 (2 layers, real vocabulary and
+  architecture) and a reduced VAE were saved under 4.57.6, then loaded the way the
+  pipeline loads (`from_pretrained`, local files, bf16, `low_cpu_mem_usage`). Weights,
+  logits, 40 semantic tokens sampled with CFG 1.5, NAR latents (4 steps) and tiled VAE
+  audio were compared: transformers 5.27.0 and 5.24.1, with and without accelerate, and
+  4.57.6 without accelerate, are all **identical to the 4.57.6 baseline, maximum
+  difference 0**.
+- **YuE2 v0.1.6's own tests** under 5.24.1: 168 passed, 4 failed (172 pass on 4.57.6).
+  All four exercise Hugging Face interoperability that this app does not use: HF
+  `StaticCache` and HF `generate()` with padding. The app runs YuE2's own
+  `StaticKVCache` and `generate_tokens`.
+- **This repository's tests** with the new overrides: 306 passed, 9 skipped; ruff,
+  pyright and the UI build pass. `test_model_loading_and_generation_need_no_accelerate`
+  saves, loads and samples a tiny model in a fresh interpreter and checks that
+  accelerate is never imported.
+- **Upstream `main`** (`1116bea`) is *less* ready than the tag: under 5.24.1 it adds 12
+  failures and 5 errors, mostly because its new `_tied_weights_keys` is a list where
+  Transformers 5 expects a dict. The weekly `main` CI job is advisory and may go red.
+- **vLLM:** the optional `yue2-infer[fast]` backend (vLLM 0.19, not installed by this
+  app) requires Transformers < 5 and is not supported with these overrides.
+
+## Real weights on Apple Silicon (2026-12-07)
+
+MacBook Pro, Apple silicon, 64 GB; Torch 2.14.1; official `m-a-p/YuE2-3B` and
+`m-a-p/YuE2-Vae` safetensors. `python -m yue2.cli generate` with `examples/song.json`
+(seed 831001, full plan), `--device mps --offline`, MPS watermarks 0.8/0.5, run once in
+an environment with Transformers 4.57.6 + Hub 0.36.2 + Accelerate 1.13.0 and once in a
+copy with Transformers 5.24.1 + Hub 1.33.0 + tokenizers 0.23.3 and no Accelerate:
+
+- `abc_tokens.npy`, `prefix.npy`, `score.abc`, `semantic.npy`, `latent.npy`,
+  `audio.flac`, `config.json` and `request.json` are **byte-identical**.
+- `plan.json` and `result.json` differ only in `timing.*` and in the recorded hashes of
+  those two files; `plan_manifest.json` only in the hash of `plan.json`.
+- Stage times match within noise: plan 16.4 / 16.2 s, semantic 51.0 / 51.1 s,
+  NAR 85.8 / 85.7 s, VAE 3.18 / 3.19 s (end to end 159.1 / 164.4 s, first run vs second).
+- Transformers 5 prints deprecation notices for `use_return_dict` and
+  `past_key_values`; they do not affect the output and are upstream's to update.
+
 # Dependency update validation — 2026-10-17
 
 Release 1.0.10 updates SoundFile 0.13.1 → 0.14.0, safetensors 0.7.0 → 0.8.0,

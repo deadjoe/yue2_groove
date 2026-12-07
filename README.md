@@ -267,7 +267,9 @@ replacements below without modifying upstream code:
 | Pin | Reason |
 |---|---|
 | `torch==2.14.1` (macOS only) | YuE2 pins `torch==2.10.0`, whose MPS single-query attention kernel reads out of bounds once the KV cache passes 1024 tokens ([pytorch/pytorch#174861](https://github.com/pytorch/pytorch/issues/174861)) — in bfloat16 the values turn to garbage and NaN well before a minute of audio. Fixed in torch 2.11. `scripts/mps_sdpa_check.py` reproduces the defect on 2.10 and passes on 2.11+. |
-| `huggingface-hub==0.36.2` | Retains the YuE2 / Transformers 4 runtime. Gradio is held at the tested 6.17.3, which supports this Hub version. |
+| `transformers==5.24.1` | YuE2 pins 4.57.6, the last 4.x release; the fixes for its published advisories exist only in 5.x. YuE2 uses Transformers for its model base classes and weight loading only; 5.24.1 gives bit-identical weights, logits, sampled tokens, latents and audio ([docs/DEPENDENCY_VALIDATION.md](docs/DEPENDENCY_VALIDATION.md)). The optional vLLM backend (`yue2-infer[fast]`, not installed here) still needs Transformers 4. |
+| `huggingface-hub==1.33.0` | The newest Hub release that both Transformers 5.24.1 and the tested Gradio 6.17.3 accept. |
+| `accelerate` left out | YuE2 declares it but never imports it; the override files drop it with a marker that never matches. |
 | `soundfile==0.14.0` | Replaces YuE2's 0.13.1 pin; includes the concurrent file-open fix. |
 | `safetensors==0.8.0` | Replaces YuE2's 0.7.0 pin; model loading and tensor round trips are regression-tested. |
 
@@ -278,7 +280,8 @@ version warning:
 python -m venv .venv && . .venv/bin/activate
 pip install ../YuE
 pip install -e .
-pip install "huggingface-hub==0.36.2" "soundfile==0.14.0" "safetensors==0.8.0"
+pip install "transformers==5.24.1" "huggingface-hub==1.33.0" "soundfile==0.14.0" "safetensors==0.8.0"
+pip uninstall -y accelerate                      # declared by YuE2, never used
 pip install "torch==2.14.1"                      # macOS only
 ```
 

@@ -226,3 +226,45 @@ def test_cuda_graph_still_selects_flash_attention_by_op_presence_only():
         "Upstream changed how GraphAR selects its attention backend; re-check whether the "
         "torch-eager fallback in webui.runtime.effective_backend is still needed."
     )
+
+
+def test_model_loading_and_generation_need_no_accelerate(tmp_path):
+    """The overrides leave accelerate out (YuE2 declares it but never imports it).
+
+    A fresh interpreter saves a tiny model the way a checkpoint is laid out, loads it
+    back the way ``YuE2Pipeline._load_model`` does (local files, bf16,
+    ``low_cpu_mem_usage``), samples a few semantic tokens and solves one acoustic chunk.
+    It fails if any of that imports accelerate.
+    """
+    import subprocess
+    import sys
+
+    script = f"""
+import sys, torch
+from yue2.modeling_yue2 import YuE2Config, YuE2ForCausalLM
+from yue2.protocol import Sampling
+from yue2.sampling import generate_tokens
+from yue2 import nar
+
+torch.manual_seed(5)
+config = YuE2Config(hidden_size=32, num_hidden_layers=2, num_attention_heads=4,
+                    num_key_value_heads=2, head_dim=8, intermediate_size=64,
+                    max_latent_frames=64)
+YuE2ForCausalLM(config).to(torch.bfloat16).save_pretrained({str(tmp_path)!r})
+model = YuE2ForCausalLM.from_pretrained({str(tmp_path)!r}, local_files_only=True,
+                                        torch_dtype=torch.bfloat16,
+                                        low_cpu_mem_usage=True).eval()
+prefix = [151643, 40, 50, 60]
+tokens, _timing, _truncated = generate_tokens(
+    model, prefix, Sampling(min_tokens=4, max_tokens=6), 7, "semantic",
+    negative=[151643, 41], cfg_scale=1.5, use_cuda_graph=False)
+latents = nar.synthesize(model, prefix, [1, 2, 3, 4, 5], 9, steps=2)
+assert len(tokens) == 6 and tuple(latents.shape) == (5, 64)
+assert bool(torch.isfinite(latents).all())
+print("accelerate" in sys.modules)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], check=False, capture_output=True, text=True, timeout=300
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    assert result.stdout.strip().splitlines()[-1] == "False"

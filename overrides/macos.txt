@@ -6,8 +6,16 @@
 # bfloat16/float16).  Upstream YuE2 pins torch==2.10.0, which has the defect.
 # scripts/mps_sdpa_check.py verifies the installed torch in a few seconds.
 torch==2.14.1
-# Keep the YuE2 / Transformers 4 runtime on its validated Hub version.
-huggingface-hub==0.36.2
+# YuE2 pins transformers 4.57.6, the last 4.x release; every published fix for its
+# advisories exists only in 5.x. YuE2 uses transformers for its model/config base
+# classes and weight loading only, and 5.24.1 produces bit-identical weights, logits,
+# sampled tokens, latents and audio. 5.24.1 is the newest release whose Hub range
+# (huggingface-hub < 3, >= 1.31) also satisfies Gradio 6.17.3 (huggingface-hub < 2).
+transformers==5.24.1
+huggingface-hub==1.33.0
+# YuE2 declares accelerate but never imports it, and transformers does not need it
+# for this loading path; an impossible marker keeps it out of the environment.
+accelerate; sys_platform == "never"
 # Validated replacements for YuE2 0.1.6 pins; keep in sync with pyproject.toml.
 soundfile==0.14.0
 safetensors==0.8.0
