@@ -42,12 +42,22 @@ on Torch kernels, so the Transformers version should not change any computed val
 - **vLLM:** the optional `yue2-infer[fast]` backend (vLLM 0.19, not installed by this
   app) requires Transformers < 5 and is not supported with these overrides.
 
-## Pending before release
+## Real weights on Apple Silicon (2026-12-07)
 
-- Real weights on Apple Silicon: the same request and seed generated in an environment
-  with 4.57.6 and in one with 5.24.1 should give byte-identical ABC tokens, semantic
-  tokens, latents and `audio.flac`.
-- Native runtime CI (Linux, Windows, macOS) on the pull request.
+MacBook Pro, Apple silicon, 64 GB; Torch 2.14.1; official `m-a-p/YuE2-3B` and
+`m-a-p/YuE2-Vae` safetensors. `python -m yue2.cli generate` with `examples/song.json`
+(seed 831001, full plan), `--device mps --offline`, MPS watermarks 0.8/0.5, run once in
+an environment with Transformers 4.57.6 + Hub 0.36.2 + Accelerate 1.13.0 and once in a
+copy with Transformers 5.24.1 + Hub 1.33.0 + tokenizers 0.23.3 and no Accelerate:
+
+- `abc_tokens.npy`, `prefix.npy`, `score.abc`, `semantic.npy`, `latent.npy`,
+  `audio.flac`, `config.json` and `request.json` are **byte-identical**.
+- `plan.json` and `result.json` differ only in `timing.*` and in the recorded hashes of
+  those two files; `plan_manifest.json` only in the hash of `plan.json`.
+- Stage times match within noise: plan 16.4 / 16.2 s, semantic 51.0 / 51.1 s,
+  NAR 85.8 / 85.7 s, VAE 3.18 / 3.19 s (end to end 159.1 / 164.4 s, first run vs second).
+- Transformers 5 prints deprecation notices for `use_return_dict` and
+  `past_key_values`; they do not affect the output and are upstream's to update.
 
 # Dependency update validation — 2026-10-17
 
