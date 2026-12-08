@@ -393,6 +393,8 @@ still shortens the song through the semantic budget). Each run keeps
 **Not a guarantee.** Vocals become rarer, not impossible: upstream says so, and its issue #208
 reports 3 renders in 10 still sung. Listen before you use a take; another seed usually helps.
 Both engines (reference and GGUF) support it; plan mode must be FULL or MELODY.
+`scripts/instrumental_ab.py` makes a blind listening test (12 styles, the plain recipe vs
+INSTRUMENTAL with the same seed, a `listen.html` page to mark each clip).
 
 ## Compare the three plan modes
 
