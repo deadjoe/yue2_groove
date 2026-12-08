@@ -385,7 +385,9 @@ YuE PR #202) in one click:
 LYRICS may be empty or section tags only (`[Intro]`, `[Verse]` …) to shape the structure; a
 pasted ABC SCORE is converted instead of planning a new one. When a planned score cannot be
 converted, the next seed plans once more; if that fails too, the song is still made with the
-plain recipe (empty sections + no-vocal hints) and STATUS says so. Each run keeps
+plain recipe (empty sections + no-vocal hints) and STATUS says so. A cut-off score cannot
+be moved, so the score stage always gets at least the protocol's 4096 tokens (a preview preset
+still shortens the song through the semantic budget). Each run keeps
 `instrumental.json` (what happened) and `instrumental/plan.abc` (the score before the move).
 
 **Not a guarantee.** Vocals become rarer, not impossible: upstream says so, and its issue #208

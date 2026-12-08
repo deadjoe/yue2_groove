@@ -232,6 +232,25 @@ def test_a_given_score_that_cannot_convert_is_an_error_not_a_fallback(monkeypatc
         instrumental.prepare(object(), _request(abc="X:1\nnonsense\n"), abc_sampling=None)
 
 
+def test_a_preview_score_budget_is_raised_so_the_score_is_not_cut(monkeypatch) -> None:
+    budgets = []
+
+    def fake_plan(pipe, request, *, abc_sampling, cancelled=None, on_token=None):
+        budgets.append(abc_sampling.max_tokens)
+        return SimpleNamespace(abc=CHORDS, truncated=False)
+
+    monkeypatch.setattr(adapter, "plan", fake_plan)
+    preview = adapter.sampling(
+        temperature=0.7, top_p=0.9, top_k=30, repetition_penalty=1.005,
+        penalty_window=100, min_tokens=32, max_tokens=700,
+    )  # fmt: skip
+    prepared = instrumental.prepare(object(), _request(), abc_sampling=preview)
+    assert budgets == [instrumental.PLAN_MIN_TOKENS]
+    assert "raised" in prepared.record["score_budget"]
+    full = instrumental.planning_sampling(instrumental.planning_sampling(preview))
+    assert full.max_tokens == instrumental.PLAN_MIN_TOKENS and full.temperature == 0.7
+
+
 def test_plan_mode_off_is_refused() -> None:
     with pytest.raises(ValueError, match="cot"):
         instrumental.prepare(object(), _request(cot="off"), abc_sampling=None)
@@ -327,7 +346,10 @@ def test_run_instrumental_saves_the_record_then_renders(monkeypatch, tmp_path) -
         return "song", {"audio_seconds": 1.0}, 0.5
 
     monkeypatch.setattr(runtime, "run_generation", fake_run_generation)
-    sampling = SimpleNamespace(max_tokens=100)
+    sampling = adapter.sampling(
+        temperature=0.7, top_p=0.9, top_k=30, repetition_penalty=1.005,
+        penalty_window=100, min_tokens=32, max_tokens=4096,
+    )  # fmt: skip
     song, _result, _elapsed, prepared = runtime.run_instrumental(
         object(),
         _request(),

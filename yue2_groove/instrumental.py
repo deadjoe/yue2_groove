@@ -52,6 +52,10 @@ LANGUAGES = {
     "german", "italian", "portuguese", "russian",
 }  # fmt: skip
 SECTION_TAG = re.compile(r"^\[[^\]\n]+\]$")
+# The score stage's protocol budget.  A cut-off score cannot be converted, so the plan is
+# never run with less (a preview preset lowers it to finish fast); song length stays with
+# the semantic budget.
+PLAN_MIN_TOKENS = 4096
 
 _VENDOR = Path(__file__).resolve().parent / "vendor" / "instrumental"
 _VENDOR_MODULES = ("common", "abc_tools", "compile_score", "instrumentalize")
@@ -231,6 +235,15 @@ def _render_request(base, style, score, parsed):
     )
 
 
+def planning_sampling(abc_sampling):
+    """*abc_sampling* with ``max_tokens`` raised to :data:`PLAN_MIN_TOKENS` when lower."""
+    if abc_sampling is None or abc_sampling.max_tokens >= PLAN_MIN_TOKENS:
+        return abc_sampling
+    fields = {name: getattr(abc_sampling, name) for name in adapter.sampling_fields(abc_sampling)}
+    fields["max_tokens"] = PLAN_MIN_TOKENS
+    return adapter.sampling(**fields)
+
+
 def prepare(pipe, request, *, abc_sampling, cancelled=None, on_token=None, retries=1):
     """Plan (unless *request* carries a score), transfer the melody and return what to
     render.  ``request.style`` / ``request.lyrics`` are what the user typed; lyrics count
@@ -255,11 +268,14 @@ def prepare(pipe, request, *, abc_sampling, cancelled=None, on_token=None, retri
         )
 
     plan_lyrics = planning_lyrics(request.lyrics)
+    plan_sampling = planning_sampling(abc_sampling)
+    if plan_sampling is not abc_sampling:
+        record["score_budget"] = f"raised to {PLAN_MIN_TOKENS} tokens: a cut-off score cannot move"
     for attempt in range(1 + max(0, int(retries))):
         seed = (request.seed + attempt) % 2**63
         plan_request = _request(request, style=style, lyrics=plan_lyrics, seed=seed, abc=None)
         plan = adapter.plan(
-            pipe, plan_request, abc_sampling=abc_sampling, cancelled=cancelled, on_token=on_token
+            pipe, plan_request, abc_sampling=plan_sampling, cancelled=cancelled, on_token=on_token
         )
         score = plan.abc
         if plan.truncated or not isinstance(score, str) or not score.strip():

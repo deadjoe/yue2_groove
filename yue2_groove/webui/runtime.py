@@ -649,7 +649,7 @@ def run_instrumental(
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     _write_pending(outdir, "running")
-    budget = max(1, abc_sampling.max_tokens)
+    budget = max(abc_sampling.max_tokens, instrumental.PLAN_MIN_TOKENS)
     counts = {"abc": 0}
 
     def on_token(phase, token, count=1):
