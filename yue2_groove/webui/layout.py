@@ -194,6 +194,7 @@ def _generate_tab() -> SimpleNamespace:
         )
         cfg = gr.Number(value=0, label="CFG SCALE", scale=1)
         out_id = gr.Textbox(value="", label="OUTPUT ID", max_lines=1, scale=1)
+        as_instrumental = gr.Checkbox(value=False, label="INSTRUMENTAL", scale=1)
         request_reset_btn = gr.Button("RESET", size="sm", scale=1, elem_id="bb-reset-request")
     with gr.Row(elem_classes=["bb-actionbar"]):
         run_btn = gr.Button("GENERATE", variant="primary", size="lg", elem_id="bb-run")
@@ -1002,6 +1003,7 @@ def build_ui(defaults: dict) -> gr.Blocks:
             gen.cfg,
             gen.abc,
             gen.out_id,
+            gen.as_instrumental,
             gen.preset,
             gen.abc_temp,
             gen.abc_p,
@@ -1192,8 +1194,16 @@ def build_ui(defaults: dict) -> gr.Blocks:
         # View layer only: knobs ↔ sliders; Gradio slider values / event graph unchanged.
         gen.sampling_view_btn.click(fn=None, js=frontend.SAMPLING_VIEW_TOGGLE_JS)
         gen.request_reset_btn.click(
-            lambda: ("", "", "full", runtime.RANDOM_SEED, 0, ""),
-            outputs=[gen.style, gen.lyrics, gen.cot, gen.seed, gen.cfg, gen.out_id],
+            lambda: ("", "", "full", runtime.RANDOM_SEED, 0, "", False),
+            outputs=[
+                gen.style,
+                gen.lyrics,
+                gen.cot,
+                gen.seed,
+                gen.cfg,
+                gen.out_id,
+                gen.as_instrumental,
+            ],
         )
         # the rail is saved on every change (settings_store): pickers on input, sliders
         # on release, typed fields on blur / Enter — never on the programmatic updates

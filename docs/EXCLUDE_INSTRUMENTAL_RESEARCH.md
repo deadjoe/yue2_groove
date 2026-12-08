@@ -4,6 +4,15 @@
 **Scope:** Upstream YuE / YuE2 (for `yue2_groove` + Pinokio users)  
 **Question:** Does YuE2 support Suno-style **exclude** or **instrumental**? How to reduce vocals / humming?
 
+> **Update 2026-12-08.** Upstream added an official instrumental workflow on 2026-09-25
+> (yue2-music skill v1.2.0, [PR #202](https://github.com/multimodal-art-projection/YuE/pull/202)):
+> YuE2 writes the score, every `V: Vocal` note moves to `V: Ins`, YuE2 renders the fixed score.
+> groove runs it as **INSTRUMENTAL** in 01 GENERATE (README, *Instrumental*). It is still not a
+> switch: upstream says vocals are not guaranteed gone, and
+> [issue #208](https://github.com/multimodal-art-projection/YuE/issues/208) reports 3 of 10
+> renders still sung. The note below is the research from before PR #202; its recipe is now
+> INSTRUMENTAL's fallback.
+
 ---
 
 ## Executive summary

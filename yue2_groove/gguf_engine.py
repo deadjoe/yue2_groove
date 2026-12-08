@@ -1174,7 +1174,7 @@ class GgufPipeline:
             child_tail=list(log.lines),
         )
 
-    def plan(self, request, *, abc_sampling, cancelled=None):
+    def plan(self, request, *, abc_sampling, cancelled=None, on_token=None):
         from . import adapter
 
         tokenizer = adapter.text_tokenizer(self.model_dir)
@@ -1212,7 +1212,7 @@ class GgufPipeline:
                 child_path(work / "score.abc"),
                 *self._common_flags(),
             ]
-            log = run_child(argv, cancelled=cancelled)
+            log = run_child(argv, cancelled=cancelled, on_token=on_token)
             score = (work / "score.abc").read_text(encoding="utf-8")
         ids = tokenizer.encode(score)
         timing = log.timing.get("abc", {"seconds": 0.0, "output_tokens": len(ids)})

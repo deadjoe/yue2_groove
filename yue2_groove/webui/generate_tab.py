@@ -11,7 +11,7 @@ import gradio as gr
 import numpy as np
 import soundfile as sf
 
-from .. import adapter
+from .. import adapter, instrumental
 from . import runtime, tools_tab
 
 
@@ -96,6 +96,7 @@ def generate(
     cfg_scale,
     abc_text,
     out_id,
+    as_instrumental,
     preset,
     abc_temp,
     abc_p,
@@ -128,7 +129,10 @@ def generate(
     progress=gr.Progress(),
 ):
     """Generator: disables the action buttons until the run finishes."""
-    style, lyrics = runtime.request_texts(style, lyrics)  # empty input is an error
+    if as_instrumental:
+        style, lyrics = instrumental_texts(style, lyrics, cot)
+    else:
+        style, lyrics = runtime.request_texts(style, lyrics)  # empty input is an error
     abc_sampling, sem_sampling = runtime.sampling_pair(
         abc_temp,
         abc_p,
@@ -199,19 +203,36 @@ def generate(
         pipe, note = runtime.get_pipe(settings, progress)
         progress(0.02, desc="Starting generation…")
         outdir = runtime.run_dir(request.id if request.id != "song" else runtime.slug(style))
-        song, result, elapsed = runtime.run_generation(
-            pipe,
-            request,
-            outdir,
-            abc_sampling=abc_sampling,
-            semantic_sampling=sem_sampling,
-            progress=progress,
-            note=note,
+        prepared = None
+        if as_instrumental:
+            song, result, elapsed, prepared = runtime.run_instrumental(
+                pipe,
+                request,
+                outdir,
+                abc_sampling=abc_sampling,
+                semantic_sampling=sem_sampling,
+                progress=progress,
+                note=note,
+            )
+        else:
+            song, result, elapsed = runtime.run_generation(
+                pipe,
+                request,
+                outdir,
+                abc_sampling=abc_sampling,
+                semantic_sampling=sem_sampling,
+                progress=progress,
+                note=note,
+            )
+        status = runtime.generation_status(
+            song, result, outdir, elapsed, prepared.request if prepared else request, note
         )
+        if prepared is not None:
+            status = runtime.instrumental_status(prepared) + "\n" + status
         yield (
             str(outdir / "audio.flac"),
             (song.abc or ""),
-            runtime.generation_status(song, result, outdir, elapsed, request, note),
+            status,
             runtime.artifact_files(outdir, bool(song.abc)),
             *idle,
             str(outdir),
@@ -220,6 +241,25 @@ def generate(
         yield gr.update(), gr.update(), runtime.failure_text(exc), gr.update(), *idle, gr.skip()
     finally:
         runtime.end_job()
+
+
+def instrumental_texts(style, lyrics, cot):
+    """STYLE / LYRICS for an INSTRUMENTAL run: the style is required, the lyrics may be
+    empty or section tags only (they shape the planned structure); words are refused
+    rather than silently dropped."""
+    style, lyrics = (style or "").strip(), (lyrics or "").strip()
+    if not style:
+        raise gr.Error("STYLE empty — describe the instruments and mood, or click E")
+    if cot == "off":
+        raise gr.Error(
+            "INSTRUMENTAL needs PLAN MODE full or melody: the melody is moved inside the score"
+        )
+    if instrumental.has_words(lyrics):
+        raise gr.Error(
+            "INSTRUMENTAL uses only section tags from LYRICS ([Intro], [Verse] …): "
+            "clear the words, or untick INSTRUMENTAL"
+        )
+    return style, instrumental.planning_lyrics(lyrics) if lyrics else ""
 
 
 ALL_MODES = ("full", "melody", "off")

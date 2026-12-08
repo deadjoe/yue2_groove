@@ -370,6 +370,38 @@ and **BUILD COMPARISON // baseline vs edit** creates a local listening page from
 Manual walkthrough (`E1`) and the failure cases (`X`):
 [docs/COVER_EDIT.md](docs/COVER_EDIT.md).
 
+## Instrumental (no vocals, best effort)
+
+YuE2 has no "no vocals" switch: every score it writes has a Vocal line, and it sings it.
+Tick **INSTRUMENTAL** (01 GENERATE) to run upstream's own recipe (the yue2-music skill v1.2.0,
+YuE PR #202) in one click:
+
+1. YuE2 writes the score from your STYLE (voice words such as "female vocals" or a language
+   are taken out; "Instrumental … no vocals, no singing, no choir, no spoken words" is added);
+2. every Vocal note moves to the instrument part — pitch, onset and duration kept exactly —
+   with upstream's converter (`yue2_groove/vendor/instrumental/`, byte-identical);
+3. YuE2 renders that fixed score, with only the section tags as lyrics.
+
+LYRICS may be empty or section tags only (`[Intro]`, `[Verse]` …) to shape the structure; a
+pasted ABC SCORE is converted instead of planning a new one. When a planned score cannot be
+converted, the next seed plans once more; if that fails too, the song is still made with the
+plain recipe (empty sections + no-vocal hints) and STATUS says so. A cut-off score cannot
+be moved, so the score stage always gets at least the protocol's 4096 tokens (a preview preset
+still shortens the song through the semantic budget). Each run keeps
+`instrumental.json` (what happened) and `instrumental/plan.abc` (the score before the move).
+
+**Not a guarantee.** Vocals become rarer, not impossible: upstream says so, and its issue #208
+reports 3 renders in 10 still sung. Listen before you use a take; another seed usually helps.
+Our blind tests on the GGUF engine (`scripts/instrumental_ab.py`, `scripts/instrumental_variants.py`):
+takes with a voice fell from 8/12 (plain recipe) to 5/12; on the styles that still leaked, CFG SCALE
+1.5 helped synth pop (5/10 vs 7/10, almost no extra time on GGUF, more memory), positive wording
+without any voice word did not help, and ambient pads, EDM and epic-trailer styles kept a voice in every
+variant. So: if a take still sings, try another seed or CFG 1.5; some genres will keep a voice until the
+base model learns to leave it out.
+Both engines (reference and GGUF) support it; plan mode must be FULL or MELODY.
+`scripts/instrumental_ab.py` makes a blind listening test (12 styles, the plain recipe vs
+INSTRUMENTAL with the same seed, a `listen.html` page to mark each clip).
+
 ## Compare the three plan modes
 
 **ALL MODES** (01 GENERATE) runs the same text request three times — `full`, `melody`, `off` —
@@ -413,7 +445,7 @@ download). Measurements, the selection rule, environment variables and limits:
 ## Tips: creativity knobs and instrumental / vocals
 
 - **[Generation creativity knobs](docs/GENERATION_CREATIVITY_KNOBS.md)** — producer guide: three ideas (CFG / temperature+seed / plan mode), recipes, then a short glossary. SEED `-1` (the default) draws a new seed per run and records it; song length follows the lyrics, with a ceiling of 6:00 by default and up to 12:00 (the *Long song* preset; the app trims a ceiling that would not fit the model's context and says so).
-- **[Exclude / instrumental research](docs/EXCLUDE_INSTRUMENTAL_RESEARCH.md)** — YuE2 has no Suno-style exclude API; upstream issues, community workarounds (empty lyric sections, ABC `V: Vocal` rests), and what groove can/cannot do.
+- **[Exclude / instrumental research](docs/EXCLUDE_INSTRUMENTAL_RESEARCH.md)** — YuE2 has no Suno-style exclude API; upstream issues, community workarounds, and the official score-transfer recipe that **INSTRUMENTAL** runs (see *Instrumental* above).
 
 ## Keeping up with upstream
 
@@ -470,7 +502,10 @@ byte-identical copy (see NOTICE).  Conventions and module boundaries: `CONTRIBUT
 - `yue2_groove/cover.py` — transcription task → plan mode, chord stripping, cover request.
 - `yue2_groove/edit_flow.py` — baseline freeze, invariant check, edit manifest.
 - `yue2_groove/vendor/` — `abc_tools.py` and `listen.py` copied from upstream's
-  `skills/yue2-music/scripts` (Apache 2.0; the wheel does not ship them).
+  `skills/yue2-music/scripts` (Apache 2.0; the wheel does not ship them); `vendor/instrumental/`
+  holds the instrumental skill's converter (MIT, byte-identical).
+- `yue2_groove/instrumental.py` — INSTRUMENTAL: plan → move Vocal notes to Ins → render, with
+  one re-plan and the plain-recipe fallback; stdlib plus `adapter`, usable without the UI.
 - `scripts/serve.sh` — service manager; `scripts/mps_sdpa_check.py` — MPS kernel guard.
 - `docs/COVER_EDIT.md` — 02 COVER / 03 EDIT manual, manual E2E checks C1/C2/E1/X.
 - `docs/GENERATION_CREATIVITY_KNOBS.md` — producer-facing GENERATE creativity guide (recipes + glossary).

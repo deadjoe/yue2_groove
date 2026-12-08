@@ -30,7 +30,7 @@ from pathlib import Path
 import gradio as gr
 import torch
 
-from .. import adapter, config, gguf_engine
+from .. import adapter, config, gguf_engine, instrumental
 
 # Where generated works are stored; main() may override it with --runs.
 RUNS = config.runs_dir()
@@ -583,6 +583,8 @@ def run_generation(
         counts[phase] = counts.get(phase, 0) + count
         if request.cot == "off":
             frac = 0.55 * min(1.0, counts["semantic"] / max(1, sem_budget))
+        elif request.abc is not None:  # the score is given (or was planned just before)
+            frac = 0.15 + 0.40 * min(1.0, counts["semantic"] / max(1, sem_budget))
         else:
             frac = 0.15 * min(1.0, counts["abc"] / max(1, abc_budget)) + 0.40 * min(
                 1.0, counts["semantic"] / max(1, sem_budget)
@@ -634,6 +636,81 @@ def run_generation(
     _clear_pending(outdir)
     log.info("run done: %s", outdir)
     return song, result, time.perf_counter() - t0
+
+
+def run_instrumental(
+    pipe, request, outdir, *, abc_sampling, semantic_sampling, progress, note, retries=1
+):
+    """Plan, move the melody to Ins and render (:mod:`yue2_groove.instrumental`).
+
+    The score stage reports in the first 15 % of the bar, then :func:`run_generation`
+    renders the prepared request; ``instrumental.json`` (and the planned score) are saved
+    with the run.  Returns ``(song, result, elapsed, prepared)``."""
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    _write_pending(outdir, "running")
+    budget = max(abc_sampling.max_tokens, instrumental.PLAN_MIN_TOKENS)
+    counts = {"abc": 0}
+
+    def on_token(phase, token, count=1):
+        counts[phase] = counts.get(phase, 0) + count
+        progress(
+            0.15 * min(1.0, counts.get("abc", 0) / budget),
+            desc=f"Writing the score: {counts.get('abc', 0)} tokens",
+        )
+
+    t0 = time.perf_counter()
+    try:
+        prepared = instrumental.prepare(
+            pipe,
+            request,
+            abc_sampling=abc_sampling,
+            cancelled=CANCEL.is_set,
+            on_token=on_token,
+            retries=retries,
+        )
+        instrumental.save(prepared, outdir)
+    except Exception as exc:
+        _write_pending(
+            outdir,
+            "cancelled" if isinstance(exc, InterruptedError) else "failed",
+            error=f"{type(exc).__name__}: {exc}",
+        )
+        log.warning("instrumental unfinished: %s — %s: %s", outdir, type(exc).__name__, exc)
+        raise
+    log.info("instrumental %s: %s", outdir.name, prepared.method)
+    song, result, _ = run_generation(
+        pipe,
+        prepared.request,
+        outdir,
+        abc_sampling=abc_sampling,
+        semantic_sampling=semantic_sampling,
+        progress=progress,
+        note=note,
+    )
+    return song, result, time.perf_counter() - t0, prepared
+
+
+def instrumental_status(prepared) -> str:
+    """One line on how the instrumental was made."""
+    record = prepared.record
+    tries = len(record.get("attempts", []))
+    if prepared.method == "score-transfer":
+        transfer = record.get("transfer") or {}
+        source = "your score" if record.get("score_origin") == "provided" else "the planned score"
+        moved = transfer.get("vocal_notes_before", 0)
+        extra = f" after {tries} tries" if tries > 1 else ""
+        planned = sum(a.get("output_tokens", 0) for a in record.get("attempts", []))
+        if planned:
+            extra += f" (score planned separately: {planned} ABC tokens)"
+        return (
+            f"Instrumental: {moved} melody notes moved from Vocal to Ins in {source}{extra}. "
+            "Vocals are rarer, not impossible: listen before use."
+        )
+    return (
+        f"Instrumental: no usable score after {tries} tries, made with the plain recipe "
+        "(empty sections, no-vocal hints): vocals are more likely. Try another seed."
+    )
 
 
 def generation_status(song, result, outdir, elapsed, request, note):
