@@ -392,6 +392,12 @@ still shortens the song through the semantic budget). Each run keeps
 
 **Not a guarantee.** Vocals become rarer, not impossible: upstream says so, and its issue #208
 reports 3 renders in 10 still sung. Listen before you use a take; another seed usually helps.
+Our blind tests on the GGUF engine (`scripts/instrumental_ab.py`, `scripts/instrumental_variants.py`):
+takes with a voice fell from 8/12 (plain recipe) to 5/12; on the styles that still leaked, CFG SCALE
+1.5 helped synth pop (5/10 vs 7/10, almost no extra time on GGUF, more memory), positive wording
+without any voice word did not help, and ambient pads, EDM and epic-trailer styles kept a voice in every
+variant. So: if a take still sings, try another seed or CFG 1.5; some genres will keep a voice until the
+base model learns to leave it out.
 Both engines (reference and GGUF) support it; plan mode must be FULL or MELODY.
 `scripts/instrumental_ab.py` makes a blind listening test (12 styles, the plain recipe vs
 INSTRUMENTAL with the same seed, a `listen.html` page to mark each clip).
