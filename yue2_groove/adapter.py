@@ -321,10 +321,13 @@ def generate(
         return pipe(**kwargs)
 
 
-def plan(pipe, request, *, abc_sampling, cancelled=None):
+def plan(pipe, request, *, abc_sampling, cancelled=None, on_token=None):
+    """The score stage only; ``on_token(phase, token, count=)`` as in :func:`generate`."""
     if isinstance(pipe, gguf_engine.GgufPipeline):
-        return pipe.plan(request, abc_sampling=abc_sampling, cancelled=cancelled)
-    return pipe.plan(request=request, abc_sampling=abc_sampling, cancelled=cancelled)
+        return pipe.plan(request, abc_sampling=abc_sampling, cancelled=cancelled, on_token=on_token)
+    return pipe.plan(
+        request=request, abc_sampling=abc_sampling, cancelled=cancelled, on_token=on_token
+    )
 
 
 def decode(pipe, latents, *, full=False, vae=None, on_progress=None):

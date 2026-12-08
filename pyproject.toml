@@ -50,7 +50,8 @@ yue2-groove = "yue2_groove.webui:main"
 include = ["yue2_groove*"]
 
 [tool.setuptools.package-data]
-yue2_groove = ["static/*", "examples/*.abc", "vendor/*.py"]
+yue2_groove = ["static/*", "examples/*.abc", "vendor/*.py", "vendor/instrumental/*.py",
+               "vendor/instrumental/LICENSE"]
 
 # Project-mode uv commands resolve all extras, including YuE2's torch==2.10.0.
 # Keep the macOS MPS fix even when uv run/sync is used without --overrides.

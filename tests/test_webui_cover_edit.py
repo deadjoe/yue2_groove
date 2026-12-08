@@ -11,6 +11,7 @@ import json
 import os
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -906,6 +907,7 @@ def generate_args(**overrides):
         cfg_scale=0,
         abc_text=BASE_ABC,
         out_id="flow-back",
+        as_instrumental=False,
         preset="Quick test (~20 s)",
         abc_temp=0.7,
         abc_p=0.9,
@@ -947,6 +949,7 @@ def generate_args(**overrides):
             "cfg_scale",
             "abc_text",
             "out_id",
+            "as_instrumental",
             "preset",
             "abc_temp",
             "abc_p",
@@ -994,6 +997,34 @@ def test_generate_hands_the_run_to_the_flow_back_buttons(monkeypatch, isolated_r
     assert audio.endswith("audio.flac") and abc.startswith("X:1")
     assert Path(last_run, "audio.flac").is_file()
     assert run_btn["interactive"] is True and plan_btn["interactive"] is True
+
+
+def test_generate_instrumental_runs_the_score_transfer_path(monkeypatch, isolated_runs) -> None:
+    seen = {}
+
+    def fake_run_instrumental(pipe, request, outdir, **kwargs):
+        seen["request"] = request
+        Path(outdir).mkdir(parents=True, exist_ok=True)
+        (Path(outdir) / "audio.flac").write_bytes(b"fLaC")
+        prepared = SimpleNamespace(
+            request=request,
+            method="score-transfer",
+            record={
+                "score_origin": "YuE2",
+                "attempts": [{}],
+                "transfer": {"vocal_notes_before": 3},
+            },
+        )
+        return FakeSong(), {"audio_seconds": 1.0, "truncated": False}, 0.5, prepared
+
+    monkeypatch.setattr(webui.runtime, "get_pipe", lambda *a, **k: (object(), "note"))
+    monkeypatch.setattr(webui.runtime, "run_instrumental", fake_run_instrumental)
+    monkeypatch.setattr(webui.runtime, "generation_status", lambda *a, **k: "Done", raising=True)
+    args = generate_args(as_instrumental=True, lyrics="[Verse]\n\n[Chorus]", abc_text="")
+    _audio, _abc, status, *_ = list(webui.generate_tab.generate(*args))[-1]
+    assert status.startswith("Instrumental: 3 melody notes moved")
+    assert seen["request"].lyrics == "[Verse]\n\n[Chorus]\n"
+    assert seen["request"].abc is None
 
 
 def test_busy_banner_reflects_the_global_lock() -> None:

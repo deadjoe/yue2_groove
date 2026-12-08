@@ -43,7 +43,7 @@ def test_pipeline_entry_points_keep_the_keywords_the_ui_passes():
         "cancelled",
         "on_token",
     } <= params(YuE2Pipeline.__call__)
-    assert {"request", "abc_sampling", "cancelled"} <= params(YuE2Pipeline.plan)
+    assert {"request", "abc_sampling", "cancelled", "on_token"} <= params(YuE2Pipeline.plan)
     assert {"latents", "full", "vae"} <= params(YuE2Pipeline.decode)
     assert callable(getattr(YuE2Pipeline, "close", None))
     # the adapter's float32 cast relies on these two private members
