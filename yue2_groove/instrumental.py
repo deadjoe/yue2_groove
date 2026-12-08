@@ -278,9 +278,12 @@ def prepare(pipe, request, *, abc_sampling, cancelled=None, on_token=None, retri
             pipe, plan_request, abc_sampling=plan_sampling, cancelled=cancelled, on_token=on_token
         )
         score = plan.abc
+        timing = getattr(plan, "timing", None) or {}
+        spent = {k: timing[k] for k in ("output_tokens", "seconds") if k in timing}
         if plan.truncated or not isinstance(score, str) or not score.strip():
             record["attempts"].append(
                 {"seed": seed, "outcome": "unusable", "reason": "the score was cut off or empty"}
+                | spent
             )
             continue
         try:
@@ -289,9 +292,10 @@ def prepare(pipe, request, *, abc_sampling, cancelled=None, on_token=None, retri
         except (ValueError, KeyError, TypeError) as exc:
             record["attempts"].append(
                 {"seed": seed, "outcome": "unusable", "reason": f"{type(exc).__name__}: {exc}"}
+                | spent
             )
             continue
-        record["attempts"].append({"seed": seed, "outcome": "converted"})
+        record["attempts"].append({"seed": seed, "outcome": "converted"} | spent)
         record.update(
             method="score-transfer", score_origin="YuE2", plan_seed=seed, transfer=transfer
         )

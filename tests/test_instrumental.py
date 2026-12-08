@@ -190,6 +190,21 @@ def test_prepare_plans_converts_and_renders_the_fixed_score(monkeypatch) -> None
     assert prepared.record["score_origin"] == "YuE2"
 
 
+def test_the_score_stage_cost_is_recorded_and_shown(monkeypatch) -> None:
+    def fake_plan(pipe, request, *, abc_sampling, cancelled=None, on_token=None):
+        timing = {"output_tokens": 812, "seconds": 9.5, "ttft_seconds": 0.1}
+        return SimpleNamespace(abc=CHORDS, truncated=False, timing=timing)
+
+    from yue2_groove.webui import runtime
+
+    monkeypatch.setattr(adapter, "plan", fake_plan)
+    prepared = instrumental.prepare(object(), _request(), abc_sampling=None)
+    (attempt,) = prepared.record["attempts"]
+    assert attempt == {"seed": 7, "outcome": "converted", "output_tokens": 812, "seconds": 9.5}
+    # the render stage gets a fixed score (ABC=0 tokens there), so say where they went
+    assert "score planned separately: 812 ABC tokens" in runtime.instrumental_status(prepared)
+
+
 def test_a_melody_only_score_renders_with_cot_melody(monkeypatch) -> None:
     _plans(monkeypatch, MELODY)
     prepared = instrumental.prepare(object(), _request(cot="melody"), abc_sampling=None)

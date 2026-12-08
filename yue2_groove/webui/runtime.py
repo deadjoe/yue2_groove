@@ -700,6 +700,9 @@ def instrumental_status(prepared) -> str:
         source = "your score" if record.get("score_origin") == "provided" else "the planned score"
         moved = transfer.get("vocal_notes_before", 0)
         extra = f" after {tries} tries" if tries > 1 else ""
+        planned = sum(a.get("output_tokens", 0) for a in record.get("attempts", []))
+        if planned:
+            extra += f" (score planned separately: {planned} ABC tokens)"
         return (
             f"Instrumental: {moved} melody notes moved from Vocal to Ins in {source}{extra}. "
             "Vocals are rarer, not impossible: listen before use."
