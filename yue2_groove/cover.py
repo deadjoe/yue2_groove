@@ -47,14 +47,20 @@ def prepare_cover_abc(text: str, *, keep_voice: str = "both") -> str:
     """Validate a transcription and remove chord symbols for a cover melody.
 
     ``keep_voice`` follows ``abc_tools.strip_chords``: ``both`` (default) keeps
-    vocal and instrumental melodies, ``Vocal`` / ``Ins`` silences the other voice.
-    Scores that have no chord symbols are returned unchanged after validation.
+    vocal and instrumental melodies, ``Vocal`` / ``Ins`` silences the other voice,
+    also in a chord-free score (the MELODY // VOCAL+INST transcription has no chords).
+    A chord-free score with ``both`` is returned unchanged after validation.
     """
     source = clean_abc(text)
     if not source:
         raise ValueError("The transcription has no ABC score to prepare")
     score = abc_tools.parse_abc(source)
-    if any(voice.chords for voice in score.voices.values()):
+    if keep_voice != "both" and keep_voice in score.voices and not score.voices[keep_voice].notes:
+        raise ValueError(
+            f"MELODY VOICES is {keep_voice}, but this score has no {keep_voice} melody: "
+            f"choose both or the other voice"
+        )
+    if keep_voice != "both" or any(voice.chords for voice in score.voices.values()):
         return abc_tools.strip_chords(source, keep_voice=keep_voice)
     return source
 

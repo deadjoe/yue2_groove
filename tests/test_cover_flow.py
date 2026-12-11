@@ -83,6 +83,29 @@ def test_prepare_cover_abc_passes_through_chord_free_scores() -> None:
         cover.prepare_cover_abc("X:1\nT:\nnot really abc")
 
 
+# a chord-free score with both melodies, like the default MELODY // VOCAL+INST transcription
+TWO_MELODIES_ABC = MELODY_ABC.replace("V: Ins\nZ2|", "V: Ins\nC,8D,8|E,8F,8|")
+
+
+def test_melody_voices_apply_to_chord_free_scores_too() -> None:
+    """Regression: MELODY VOICES was ignored when the score had no chord symbols."""
+    both = abc_tools.parse_abc(TWO_MELODIES_ABC)
+    assert both.voices["Vocal"].notes and both.voices["Ins"].notes
+    vocal = abc_tools.parse_abc(cover.prepare_cover_abc(TWO_MELODIES_ABC, keep_voice="Vocal"))
+    assert vocal.voices["Vocal"].notes == both.voices["Vocal"].notes
+    assert vocal.voices["Ins"].notes == []
+    ins = abc_tools.parse_abc(cover.prepare_cover_abc(TWO_MELODIES_ABC, keep_voice="Ins"))
+    assert ins.voices["Ins"].notes == both.voices["Ins"].notes
+    assert ins.voices["Vocal"].notes == []
+    assert cover.prepare_cover_abc(TWO_MELODIES_ABC) == TWO_MELODIES_ABC.strip()
+
+
+def test_keeping_a_voice_the_score_does_not_have_is_an_error() -> None:
+    """MELODY // VOCAL has no Ins melody: keeping only Ins would send a silent score."""
+    with pytest.raises(ValueError, match="no Ins melody"):
+        cover.prepare_cover_abc(MELODY_ABC, keep_voice="Ins")
+
+
 def test_inspect_abc_reports_native_structure() -> None:
     report = cover.inspect_abc(CHORDED_ABC)
     assert report["bpm"] == 88
