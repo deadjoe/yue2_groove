@@ -101,6 +101,17 @@ def test_style_keeps_a_leading_instrumental_and_existing_conditions() -> None:
     assert style.endswith("no singing, no choir, no spoken words.")
 
 
+def test_style_never_says_instrumental_twice() -> None:
+    for typed in (
+        "Epic orchestral, Instrumental",
+        "Instrumental, epic orchestral",
+        "epic, instrumental.",
+    ):
+        style = instrumental.instrumental_style(typed)
+        assert style.lower().count("instrumental") == 1, style
+        assert style.lower().startswith("instrumental, epic")
+
+
 def test_style_only_voices_falls_back_to_the_skill_default() -> None:
     assert instrumental.instrumental_style("Mandarin, male vocals").startswith(
         "Instrumental, Expressive instrumental music, no vocals"
