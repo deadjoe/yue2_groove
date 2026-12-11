@@ -22,8 +22,8 @@ cd /path/to/YuE
 # Linux / NVIDIA CUDA (the configuration SheetSage2 validates)
 python3.11 -m venv .venv-sheetsage2
 .venv-sheetsage2/bin/python -m pip install huggingface-hub==0.36.0
-# pinned: later revisions do not load from a local directory under transformers 4.45
-.venv-sheetsage2/bin/hf download m-a-p/SheetSage2 --revision 24154de28aa6ca3539ae9d87b13364cae2ba2ca2 \
+# pinned to the revision groove is tested with (2026-12-08); Update moves existing installs
+.venv-sheetsage2/bin/hf download m-a-p/SheetSage2 --revision fc5537d158e6045d5f45b3410c831fce638ca4c1 \
   --local-dir models/SheetSage2
 .venv-sheetsage2/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 \
   --index-url https://download.pytorch.org/whl/cu128   # cu128: RTX 50 (Blackwell) needs it
