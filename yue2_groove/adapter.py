@@ -362,3 +362,133 @@ def doctor_command(
     if verify:
         cmd += ["--verify-hashes"]
     return cmd
+
+
+# ── lyric timing (see lyric_timing.py) ───────────────────────────────────────
+
+LYRIC_QUERY_ROWS = 512  # audio frames per attention chunk: bounds the extra memory
+
+
+def lyric_trace_engine(pipe) -> str:
+    """The engine name ``lyric_trace`` records for ``pipe``."""
+    return "gguf" if isinstance(pipe, gguf_engine.GgufPipeline) else "torch"
+
+
+def lyric_trace(pipe, run_dir, *, cancelled=None):
+    """What YuE2's lyric heads looked at while it sang the song saved in ``run_dir``
+    (``request.json``, ``prefix.npy``, ``semantic.npy``): one teacher-forced pass of the
+    AR model over the song's own tokens.  Returns a ``lyric_timing.Trace``.
+
+    Needs the PyTorch pipeline; the GGUF engine cannot report attention yet."""
+    import json
+    import unicodedata
+
+    import numpy as np
+
+    from . import lyric_timing
+
+    if isinstance(pipe, gguf_engine.GgufPipeline):
+        raise NotImplementedError("Lyric timing needs the PyTorch engine for now.")
+    _require()
+    from yue2.protocol import ABC_START, CODEC_OFFSET
+
+    run = Path(run_dir)
+    request = song_request(**json.loads((run / "request.json").read_text(encoding="utf-8")))
+    prefix = [int(t) for t in np.load(run / "prefix.npy")]
+    semantic = [int(t) for t in np.load(run / "semantic.npy")]
+    text = unicodedata.normalize("NFC", request.text())
+    lyrics_from = text.index("[Lyrics]\n") + len("[Lyrics]\n")
+    text_ids = prefix[1 : prefix.index(ABC_START)]
+    starts = _token_char_starts(pipe.tokenizer, text_ids, text)
+    lyric = [i for i, start in enumerate(starts) if start >= lyrics_from]
+    empty = np.zeros((len(lyric_timing.HEADS), len(semantic), lyric_timing.TOP_K))
+    if not lyric or not semantic:
+        token_starts = np.asarray([starts[i] for i in lyric], np.int64)
+        return lyric_timing.Trace(
+            text, lyrics_from, token_starts, empty.astype(np.int16), empty.astype(np.float16)
+        )
+    span = (1 + lyric[0], 1 + lyric[-1] + 1)  # positions in the sequence (after EOD)
+    ids = prefix + [CODEC_OFFSET + t for t in semantic]
+    model = pipe._load_model()
+    index, weight = lyric_attention(
+        model, ids, span, len(prefix), lyric_timing.HEADS, lyric_timing.TOP_K, cancelled
+    )
+    return lyric_timing.Trace(
+        text, lyrics_from, np.asarray([starts[i] for i in lyric], np.int64), index, weight
+    )
+
+
+def _token_char_starts(tokenizer, ids, text) -> list[int]:
+    """The character of ``text`` where each token of ``ids`` (its encoding) starts."""
+    data = text.encode("utf-8")
+    char_at, at = [0] * (len(data) + 1), 0
+    for i, ch in enumerate(text):
+        size = len(ch.encode("utf-8"))
+        char_at[at : at + size] = [i] * size
+        at += size
+    char_at[at] = len(text)
+    starts, byte = [], 0
+    for token in ids:
+        starts.append(char_at[min(byte, len(data))])
+        # Upstream's tokenizer is a tiktoken Encoding (yue2-v0.1.6: ``_enc``).
+        byte += len(tokenizer._enc.decode_single_token_bytes(int(token)))
+    if byte != len(data):
+        raise ValueError("The saved prefix does not encode this song's request text.")
+    return starts
+
+
+def lyric_attention(model, ids, span, audio_from, heads, top_k, cancelled=None):
+    """Teacher-forced AR pass over ``ids``; for each ``(layer, head)`` in ``heads`` and
+    each position from ``audio_from`` on, the ``top_k`` positions in ``span`` it attends to
+    most (relative to ``span[0]``) and their attention weights.
+
+    Same arithmetic as the model's AR-only forward, computed in chunks of query rows so
+    memory stays bounded, and stopping after the last layer ``heads`` needs."""
+    import math
+
+    import numpy as np
+    import torch
+
+    backbone, config = model.model, model.config
+    device = next(model.parameters()).device
+    length, frames = len(ids), len(ids) - audio_from
+    width = span[1] - span[0]
+    k_eff = min(top_k, width)
+    index = np.zeros((len(heads), frames, top_k), np.int16)
+    weight = np.zeros((len(heads), frames, top_k), np.float16)
+    wanted: dict[int, list[tuple[int, int]]] = {}
+    for n, (layer, head) in enumerate(heads):
+        wanted.setdefault(layer, []).append((n, head))
+    scale = 1 / math.sqrt(config.head_dim)
+    with torch.inference_mode():
+        x = backbone.embed_tokens(torch.tensor([ids], device=device))
+        cos, sin = backbone.rotary_emb(torch.arange(length, device=device)[None])
+        for number, layer in enumerate(backbone.layers[: max(wanted) + 1]):
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Cancelled")
+            attn = layer.self_attn
+            q, k, v = attn.project_qkv(layer.input_layernorm(x), cos, sin)
+            q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
+            k = k.repeat_interleave(attn.num_kv_groups, dim=1)
+            v = v.repeat_interleave(attn.num_kv_groups, dim=1)
+            out = torch.empty_like(q)
+            for r0 in range(0, length, LYRIC_QUERY_ROWS):
+                r1 = min(length, r0 + LYRIC_QUERY_ROWS)
+                rows = torch.arange(r0, r1, device=device)[:, None]
+                allowed = torch.arange(r1, device=device)[None, :] <= rows
+                out[:, :, r0:r1] = torch.nn.functional.scaled_dot_product_attention(
+                    q[:, :, r0:r1], k[:, :, :r1], v[:, :, :r1], attn_mask=allowed
+                )
+                if number not in wanted or r1 <= audio_from:
+                    continue
+                a0 = max(r0, audio_from)
+                for n, head in wanted[number]:
+                    scores = (q[0, head, a0:r1].float() @ k[0, head, :r1].float().T) * scale
+                    scores.masked_fill_(~allowed[a0 - r0 :], float("-inf"))
+                    probs = torch.softmax(scores, dim=-1)[:, span[0] : span[1]]
+                    val, idx = probs.topk(k_eff, dim=-1)
+                    index[n, a0 - audio_from : r1 - audio_from, :k_eff] = idx.cpu().numpy()
+                    weight[n, a0 - audio_from : r1 - audio_from, :k_eff] = val.cpu().numpy()
+            x = x + attn.o_proj(out.transpose(1, 2).reshape(1, length, -1))
+            x = x + layer.mlp(layer.post_attention_layernorm(x))
+    return index, weight
