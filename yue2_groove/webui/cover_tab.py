@@ -9,7 +9,7 @@ from pathlib import Path
 import gradio as gr
 
 from .. import adapter, config, cover, edit_flow, library, sheetsage_adapter
-from . import library_tab, runtime
+from . import generate_tab, library_tab, runtime
 
 
 def sampling_summary_pair(*args):
@@ -291,6 +291,7 @@ def cover_generate(
     keep_voice,
     seed,
     cfg_scale,
+    as_instrumental,
     abc_temp,
     abc_p,
     abc_k,
@@ -325,13 +326,19 @@ def cover_generate(
 
     Uses the same ``cover.build_cover_request`` as SEND TO GENERATE (melody tasks get a
     chord-free score, full tasks keep the harmony) and the shared generation core.
+    With INSTRUMENTAL COVER the cover's own melody moves from Vocal to Ins and that score
+    is rendered (``runtime.run_instrumental`` with the score given: nothing is planned).
     """
     if not (abc_text or "").strip():
         raise gr.Error(
             "Transcribe (or paste) an ABC score first — GENERATE COVER is "
             "score-conditioned and never plans a fresh melody"
         )
-    style, lyrics = runtime.request_texts(style, lyrics)
+    if as_instrumental:
+        # the cover score is never "off", so only STYLE and the LYRICS rule are checked
+        style, lyrics = generate_tab.instrumental_texts(style, lyrics, "full")
+    else:
+        style, lyrics = runtime.request_texts(style, lyrics)
     try:
         request = cover.build_cover_request(
             style,
@@ -403,17 +410,34 @@ def cover_generate(
         outdir = runtime.run_dir(
             "cover", runtime.slug(request.id if request.id != "song" else style)
         )
-        song, result, elapsed = runtime.run_generation(
-            pipe,
-            request,
-            outdir,
-            abc_sampling=abc_sampling,
-            semantic_sampling=sem_sampling,
-            progress=progress,
-            note=note,
+        prepared = None
+        if as_instrumental:
+            song, result, elapsed, prepared = runtime.run_instrumental(
+                pipe,
+                request,
+                outdir,
+                abc_sampling=abc_sampling,
+                semantic_sampling=sem_sampling,
+                progress=progress,
+                note=note,
+            )
+        else:
+            song, result, elapsed = runtime.run_generation(
+                pipe,
+                request,
+                outdir,
+                abc_sampling=abc_sampling,
+                semantic_sampling=sem_sampling,
+                progress=progress,
+                note=note,
+            )
+        status = runtime.generation_status(
+            song, result, outdir, elapsed, prepared.request if prepared else request, note
         )
+        if prepared is not None:
+            status = runtime.instrumental_status(prepared) + "\n" + status
         yield (
-            runtime.generation_status(song, result, outdir, elapsed, request, note),
+            status,
             str(outdir / "audio.flac"),
             (song.abc or ""),
             runtime.artifact_files(outdir, bool(song.abc)),

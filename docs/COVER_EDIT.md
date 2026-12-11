@@ -92,6 +92,11 @@ tab reports a configuration error and every other tab keeps working.
    there, press the button, and the result appears with its own RESULT audio, RESULT ABC (the
    score actually submitted — chord-stripped for melody tasks) and GENERATED FILES. Both routes
    run the identical `cover.build_cover_request` + generation core.
+   Tick **INSTRUMENTAL COVER** for a version without vocals (best effort): the cover score's
+   Vocal notes move to the Ins part (upstream's score-transfer, as INSTRUMENTAL in 01 GENERATE)
+   and that score is rendered with its section tags as lyrics. STYLE is required (voice words are
+   taken out); LYRICS may be empty or section tags only. STATUS says how many melody notes moved,
+   and the run keeps `instrumental.json`. Vocals become rarer, not impossible: listen before use.
 7. **SEND TO EDIT** — pushes the score shown in COVER ABC into 03 EDIT and selects the source
    work in the SOURCE WORK dropdown (LOAD a work first, or transcribe; EDIT needs that source to
    freeze the baseline). EDIT then requires FREEZE BASELINE + CHECK INVARIANTS as usual.

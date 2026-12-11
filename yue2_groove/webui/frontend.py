@@ -108,6 +108,7 @@ TIPS = {
     "SEED": "-1 = a new random seed each run (the seed used is shown in STATUS and saved with the work). Same seed + same settings reproduces a take; any other number is a different take.",
     "CFG SCALE": "Prompt guidance strength. 0 = default (1.0, or 1.01 for off); higher follows the prompt harder, too high can sound harsh.",
     "INSTRUMENTAL": "No vocals, best effort (upstream's recipe): YuE2 writes the score, its vocal melody moves to the instrument part, then the score is rendered. Lyrics may be empty or section tags only. Vocals become rarer but are NOT guaranteed gone — listen before use; if a take still sings, try another seed or CFG SCALE 1.5.",
+    "INSTRUMENTAL COVER": "No vocals, best effort: the cover's own melody (from the score above) moves to the instrument part, then that score is rendered. Nothing new is composed. STYLE is required; LYRICS may be empty or section tags only. Vocals become rarer but are NOT guaranteed gone — listen before use; if a take still sings, try another seed or CFG SCALE 1.5.",
     "OUTPUT ID": "Optional filename-safe name used for the run directory and the request id.",
     "ABC SCORE": "Optional ABC score used as the composition input. Leave empty to let the model plan.",
     "ABC": "Paste an ABC score to validate it, strip chords, or compare before/after edits.",
