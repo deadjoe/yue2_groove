@@ -34,10 +34,10 @@ mkdir -p "$HF_HOME" "$YUE2_GROOVE_RUNS" "$YUE2_GROOVE_MODELS"
 progress weights started "YuE2-3B, YuE2-Vae, SheetSage2, MERT-v2-FullSong"
 env/bin/hf download m-a-p/YuE2-3B > /dev/null || fail weights "YuE2-3B download failed"
 env/bin/hf download m-a-p/YuE2-Vae > /dev/null || fail weights "YuE2-Vae download failed"
-# SheetSage2 is pinned: from e8b16e3e (2026-09-22) its remote code does not load from a local
-# directory under transformers 4.45. Run every start (a no-op when current), so a /data volume
-# that already holds a later revision is put back on the pin.
-.venv-sheetsage2/bin/hf download m-a-p/SheetSage2 --revision 24154de28aa6ca3539ae9d87b13364cae2ba2ca2 \
+# SheetSage2 is pinned to the revision groove is tested with (fc5537d1, 2026-12-08; issue #14).
+# Run every start (a no-op when current), so a /data volume that holds another revision is put
+# on the pin.
+.venv-sheetsage2/bin/hf download m-a-p/SheetSage2 --revision fc5537d158e6045d5f45b3410c831fce638ca4c1 \
   --local-dir "$YUE2_GROOVE_MODELS/SheetSage2" > /dev/null || fail weights "SheetSage2 download failed"
 .venv-sheetsage2/bin/python - <<'PY' || fail weights "MERT-v2-FullSong download failed"
 import json, os

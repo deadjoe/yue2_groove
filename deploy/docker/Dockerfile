@@ -50,7 +50,7 @@ RUN uv python install 3.11 \
  && uv venv .venv-sheetsage2 --python 3.11 \
  && uv --no-config pip install --python .venv-sheetsage2/bin/python huggingface-hub==0.36.0 hf_transfer \
  && uv --no-config pip install --python .venv-sheetsage2/bin/python torch==2.8.0+cu128 torchaudio==2.8.0+cu128 --index-url https://download.pytorch.org/whl/cu128 \
- && .venv-sheetsage2/bin/hf download m-a-p/SheetSage2 requirements.txt --revision 24154de28aa6ca3539ae9d87b13364cae2ba2ca2 --local-dir /tmp/sheetsage2 \
+ && .venv-sheetsage2/bin/hf download m-a-p/SheetSage2 requirements.txt --revision fc5537d158e6045d5f45b3410c831fce638ca4c1 --local-dir /tmp/sheetsage2 \
  && uv --no-config pip install --python .venv-sheetsage2/bin/python -r /tmp/sheetsage2/requirements.txt \
  && rm -rf /tmp/sheetsage2 \
  && .venv-sheetsage2/bin/python -c "import torch, torchaudio, transformers; assert torch.__version__ == torchaudio.__version__ == '2.8.0+cu128'; x = torchaudio.functional.resample(torch.zeros(1, 1600), 16000, 8000); assert x.shape == (1, 800) and torch.isfinite(x).all(); print('sheetsage env ok', torch.__version__, torchaudio.__version__)"
