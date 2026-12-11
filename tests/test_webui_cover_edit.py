@@ -525,6 +525,7 @@ def cover_generate_args(**overrides):
         keep_voice="both",
         seed=831001,
         cfg_scale=0,
+        as_instrumental=False,
         abc_temp=0.7,
         abc_p=0.9,
         abc_k=30,
@@ -565,6 +566,7 @@ def cover_generate_args(**overrides):
             "keep_voice",
             "seed",
             "cfg_scale",
+            "as_instrumental",
             "abc_temp",
             "abc_p",
             "abc_k",
@@ -849,6 +851,107 @@ def test_cover_generate_passes_melody_voices_through(monkeypatch, tmp_path) -> N
     score = abc_tools.parse_abc(captured["abc"])
     assert score.voices["Ins"].notes == []  # instrumental melody silenced
     assert score.voices["Vocal"].notes  # vocal melody kept
+
+
+def test_cover_generate_instrumental_moves_the_cover_melody(monkeypatch, isolated_runs) -> None:
+    """INSTRUMENTAL COVER runs the real score transfer on the cover score (nothing planned),
+    then renders the converted score; only the render is faked."""
+    instrumental = pytest.importorskip("yue2_groove.instrumental")
+    planned = []
+    rendered = {}
+
+    def no_plan(*args, **kwargs):  # a cover never plans a new melody
+        planned.append(args)
+        raise AssertionError("instrumental cover must not plan")
+
+    def fake_run_generation(pipe, request, outdir, **kwargs):
+        rendered["request"] = request
+        rendered["outdir"] = Path(outdir)
+        Path(outdir).mkdir(parents=True, exist_ok=True)
+        (Path(outdir) / "audio.flac").write_bytes(b"fLaC")
+        return FakeSong(), {"audio_seconds": 2.0, "truncated": False}, 0.5
+
+    monkeypatch.setattr(webui.runtime, "get_pipe", lambda *a, **k: (object(), "note"))
+    monkeypatch.setattr(webui.runtime, "run_generation", fake_run_generation)
+    monkeypatch.setattr(instrumental.adapter, "plan", no_plan)
+    yields = list(
+        webui.cover_tab.cover_generate(
+            *cover_generate_args(
+                as_instrumental=True, style="Jazz trio, female vocals", lyrics="[Verse]"
+            )
+        )
+    )
+    assert all(len(chunk) == 12 for chunk in yields)
+    status, audio, _abc, _files, *rest = yields[-1]
+    request = rendered["request"]
+    score = abc_tools.parse_abc(request.abc)
+    assert not planned
+    sung = abc_tools.parse_abc(BASE_ABC).voices["Vocal"].notes
+    assert score.voices["Vocal"].notes == [] and score.voices["Ins"].notes == sung
+    assert request.cot == "melody" and '"C"' not in request.abc  # melody task: chord-free
+    assert request.lyrics == "[Verse]\n" and "female" not in request.style
+    assert request.style.startswith("Instrumental, Jazz trio") and "no vocals" in request.style
+    assert status.startswith(
+        f"Instrumental: {len(sung)} melody notes moved from Vocal to Ins in your score"
+    )
+    assert (rendered["outdir"] / "instrumental.json").is_file()
+    assert "cover-" in rendered["outdir"].name and audio.endswith("audio.flac")
+    assert all(b["interactive"] is True for b in rest[:-1])
+
+    # a full-score task keeps its chords on the (now silent) Vocal line and renders cot=full
+    list(
+        webui.cover_tab.cover_generate(
+            *cover_generate_args(as_instrumental=True, task="full", lyrics="")
+        )
+    )
+    full = abc_tools.parse_abc(rendered["request"].abc)
+    assert rendered["request"].cot == "full" and full.voices["Vocal"].chords
+    assert full.voices["Vocal"].notes == []
+
+
+def test_cover_generate_instrumental_refuses_sung_lyrics_and_empty_style(monkeypatch) -> None:
+    monkeypatch.setattr(webui.runtime, "get_pipe", lambda *a, **k: pytest.fail("no model"))
+    with pytest.raises(gr.Error, match="section tags"):
+        next(webui.cover_tab.cover_generate(*cover_generate_args(as_instrumental=True)))
+    with pytest.raises(gr.Error, match="STYLE empty"):
+        next(
+            webui.cover_tab.cover_generate(
+                *cover_generate_args(as_instrumental=True, style=" ", lyrics="")
+            )
+        )
+
+
+def test_cover_generate_instrumental_reports_a_score_that_cannot_move(monkeypatch) -> None:
+    """A cover score with no melody at all cannot become an instrumental: STATUS says why
+    and the buttons come back (no silent fallback to a freshly planned song)."""
+    monkeypatch.setattr(webui.runtime, "get_pipe", lambda *a, **k: (object(), "note"))
+    monkeypatch.setattr(
+        webui.runtime, "run_generation", lambda *a, **k: pytest.fail("must not render")
+    )
+    silent = BASE_ABC.replace('"C"E2G2A2G2E2D2C4|"Am"D2E2G2E2D2C2D4|', "Z2|")
+    *_, last = webui.cover_tab.cover_generate(
+        *cover_generate_args(as_instrumental=True, lyrics="", abc_text=silent)
+    )
+    status, *outputs, _run = last
+    assert "no sounding notes" in status
+    assert all(b["interactive"] is True for b in outputs[3:])
+
+
+def test_cover_generate_receives_the_instrumental_box_in_signature_order(isolated_runs) -> None:
+    import inspect
+
+    demo = webui.build_ui(
+        {"device": "cpu", "dtype": "float32", "model": "m", "vae": "standard", "tab": 1}
+        | {"status": ""}
+    )
+    fns = demo.fns.values() if isinstance(demo.fns, dict) else demo.fns
+    (wired,) = [f for f in fns if getattr(f, "fn", None) is webui.cover_tab.cover_generate]
+    sig = inspect.signature(webui.cover_tab.cover_generate).parameters
+    params = [p for p in sig if p != "progress"]
+    assert len(wired.inputs) == len(params)
+    box = wired.inputs[params.index("as_instrumental")]
+    assert box.label == "INSTRUMENTAL COVER" and box.value is False
+    assert "NOT guaranteed" in webui.frontend.TIPS["INSTRUMENTAL COVER"]
 
 
 def make_transcription(root, name: str = "transcriptions/20260901-130000-reference"):

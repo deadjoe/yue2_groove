@@ -390,6 +390,11 @@ be moved, so the score stage always gets at least the protocol's 4096 tokens (a 
 still shortens the song through the semantic budget). Each run keeps
 `instrumental.json` (what happened) and `instrumental/plan.abc` (the score before the move).
 
+**Instrumental cover.** In 02 COVER, tick **INSTRUMENTAL COVER** next to GENERATE COVER to make
+an instrumental of the transcribed song: steps 2 and 3 run on the cover score (the MELODY VOICES
+choice applies first), so the cover keeps your song's melody and nothing new is composed. STYLE
+is required; LYRICS may be empty or section tags only.
+
 **Not a guarantee.** Vocals become rarer, not impossible: upstream says so, and its issue #208
 reports 3 renders in 10 still sung. Listen before you use a take; another seed usually helps.
 Our blind tests on the GGUF engine (`scripts/instrumental_ab.py`, `scripts/instrumental_variants.py`):

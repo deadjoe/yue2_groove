@@ -509,7 +509,9 @@ def _cover_tab() -> SimpleNamespace:
             "the submitted score appears as RESULT ABC below. "
             "**SEND TO GENERATE** hands the score to 01 for fine control "
             "(sampling, model, ALL MODES); **GENERATE COVER** stays here for "
-            "a quick take with the same shared sampling settings.",
+            "a quick take with the same shared sampling settings. "
+            "**INSTRUMENTAL COVER** moves the cover's melody to the instruments "
+            "(no vocals, best effort; lyrics: section tags only or empty).",
             elem_classes=["bb-note"],
         )
         cover_style = gr.Textbox(label="STYLE", lines=2, placeholder=runtime.EXAMPLE_STYLE)
@@ -519,6 +521,7 @@ def _cover_tab() -> SimpleNamespace:
                 value=runtime.RANDOM_SEED, label="SEED", precision=0, scale=1, info="-1 = random"
             )
             cover_cfg = gr.Number(value=0, label="CFG SCALE", scale=1)
+            cover_instrumental = gr.Checkbox(value=False, label="INSTRUMENTAL COVER", scale=1)
             cover_generate_btn = gr.Button(
                 "GENERATE COVER",
                 size="sm",
@@ -1461,6 +1464,7 @@ def build_ui(defaults: dict) -> gr.Blocks:
                 cov.cover_keep,
                 cov.cover_seed,
                 cov.cover_cfg,
+                cov.cover_instrumental,
                 gen.abc_temp,
                 gen.abc_p,
                 gen.abc_k,
