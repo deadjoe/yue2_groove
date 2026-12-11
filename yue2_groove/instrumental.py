@@ -111,7 +111,13 @@ def instrumental_style(style: str) -> str:
     """The style both stages use: voice parts dropped, then the skill's own rule
     (``Instrumental, `` in front, the four no-voice conditions after, one full stop)."""
     parts = [part.strip() for part in re.split(r"[,\n]", style or "")]
-    kept = [part for part in parts if part and not _is_voice_part(part)]
+    # a bare "Instrumental" part anywhere is the word the rule puts in front: drop it so
+    # the style never says it twice ("Epic, Instrumental" -> "Instrumental, Epic")
+    kept = [
+        part
+        for part in parts
+        if part and not _is_voice_part(part) and part.rstrip(".").lower() != "instrumental"
+    ]
     text = ", ".join(kept).strip().rstrip(".,")
     if not text:
         text = "Expressive instrumental music"
