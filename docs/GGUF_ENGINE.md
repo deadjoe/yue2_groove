@@ -93,17 +93,22 @@ one line in the log and STATUS saying the engine would fit better; nothing else 
 ## 3. Selection
 
 - `--backend auto` (the default; also `YUE2_GROOVE_BACKEND`, and `scripts/serve.sh start --backend …`):
-  a **CUDA card under 16 GB** (by marketed size: a "16 GB" card reports 15.99 GiB and counts as 16)
-  with the binaries installed gets the GGUF engine; everything else keeps the PyTorch engine. The
+  **Apple silicon** and a **CUDA card under 16 GB** (by marketed size: a "16 GB" card reports
+  15.99 GiB and counts as 16) with the binaries installed get the GGUF engine; everything else keeps
+  the PyTorch engine. The
   threshold is `YUE2_GROOVE_GGUF_VRAM_GIB`; 16 is where
   LINUX_CUDA.md measured that the reference configuration runs everything the app can produce. A
   small card without binaries stays on PyTorch and says so in the log and STATUS. The card is read
   with `nvidia-smi` (no CUDA context in the app's process), so an NVIDIA card next to a **CPU-only
   torch** (PyPI's Windows wheel) also gets the GGUF engine instead of hours on the CPU — and without
   the binaries, the log and STATUS say that installing them would use the card.
-- Apple Silicon is never switched automatically (the reference path is what the app is developed on),
-  but BACKEND → **gguf** in the settings rail works there too and is much faster for the AR stage.
-  The rail is saved on every change and restored at the next launch, so the choice sticks.
+- Apple silicon gets the GGUF engine automatically. On an M1 Max (64 GB) it wrote 24 full songs
+  (6 requests × 2 fresh seeds, each with both engines) in 113 minutes for 44 minutes of audio,
+  against 246 minutes for PyTorch on MPS: 2.2× faster per second of music. A blind listen of the
+  pairs preferred the GGUF take as often as the PyTorch one and heard the same kinds of problems
+  from both (style drift, a stray voice in an instrumental). BACKEND →
+  **torch** in the settings rail keeps the reference path; the rail is saved on every change and
+  restored at the next launch, so the choice sticks.
 - The rail's DTYPE / QUANTIZATION / OFFLOAD AR / MEMORY BUDGET do not apply to this engine; ODE STEPS
   and VAE CORE FRAMES do.
 - **8 GB cards** get a context cap by default: `max_seq 12288` (two KV sets ≈ 2.7 GB instead of

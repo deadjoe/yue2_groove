@@ -442,7 +442,8 @@ def test_binary_lookup_order_and_install_hint(tmp_path, monkeypatch):
         ("cuda", 16.0, True, "torch"),  # 16 GB runs the reference configuration
         ("cuda", 23.5, True, "torch"),
         ("cuda", 11.99, False, "torch"),  # no binaries: reference engine, with a hint
-        ("mps", None, True, "torch"),  # Apple Silicon: never automatic
+        ("mps", None, True, "gguf"),  # Apple silicon: faster at the same quality
+        ("mps", None, False, "torch"),  # ... once the binaries are installed
         ("cpu", None, True, "torch"),
     ],
 )
@@ -452,7 +453,7 @@ def test_auto_backend_rule(monkeypatch, device, vram, installed, expected):
     assert backend == expected
     if expected == "gguf":
         assert "GGUF" in note
-    if device == "cuda" and vram is not None and vram < 16 and not installed:
+    if (device == "mps" or (device == "cuda" and vram is not None and vram < 16)) and not installed:
         assert "no yue2.cpp binaries" in note
 
 
@@ -675,7 +676,7 @@ def test_auto_backend_uses_the_gpu_torch_cannot_see(monkeypatch):
     assert gguf_engine.auto_backend("cpu", 24.0, installed=True)[0] == "gguf"  # any size
     backend, note = gguf_engine.auto_backend("cpu", 12.0, installed=False)
     assert backend == "torch" and "torch has no CUDA" in note and "Install the GGUF engine" in note
-    assert gguf_engine.auto_backend("mps", 12.0, installed=True) == ("torch", "")
+    assert gguf_engine.auto_backend("mps", 12.0, installed=True)[0] == "gguf"
 
 
 def test_vram_probe_prefers_nvidia_smi_and_never_a_cuda_context(monkeypatch):
