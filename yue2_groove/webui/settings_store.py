@@ -134,8 +134,17 @@ def _torch_at_least(major: int, minor: int) -> bool:
     return bool(found) and (int(found[1]), int(found[2])) >= (major, minor)
 
 
-def _auto_backend(device: str, device_explicit: bool) -> str:
-    return runtime.resolve_backend("auto", device, device_explicit=device_explicit)[0]
+def _auto_backend(device: str, device_explicit: bool, vae: str = "standard") -> str:
+    return _resolve_auto(device, device_explicit, vae)[0]
+
+
+def _resolve_auto(device: str, device_explicit: bool, vae: str) -> tuple[str, str]:
+    """BACKEND=auto for the settings that will actually run: the GGUF engine only renders
+    the standard VAE, so a LEGACY / CUSTOM VAE keeps the reference engine."""
+    backend, note = runtime.resolve_backend("auto", device, device_explicit=device_explicit)
+    if backend == "gguf" and vae != "standard":
+        return "torch", f"auto: VAE {vae.upper()} needs the torch backend (GGUF runs STANDARD only)"
+    return backend, note
 
 
 def _looks_local(value: str) -> bool:
@@ -158,7 +167,10 @@ def factory(
     picked = runtime.pick_device(device)
     if dtype == "auto":
         dtype = "bfloat16" if picked in ("cuda", "mps") else "float32"
-    backend, note = runtime.resolve_backend(backend, picked, device_explicit=device != "auto")
+    if (backend or "auto").strip().lower() == "auto":
+        backend, note = _resolve_auto(picked, device != "auto", vae)
+    else:
+        backend, note = runtime.resolve_backend(backend, picked)
     values = {
         "device": picked,
         "dtype": dtype,
@@ -400,7 +412,16 @@ def startup(
     notes: list[str] = []
     rail = base
     if saved:
-        rail, checked = check({**base, **saved}, base)
+        merged = {**base, **saved}
+        if "backend" not in saved and "backend" not in explicit:
+            # BACKEND nobody chose follows the rules for the device and VAE that will run
+            device_explicit = merged["device"] != "auto" and (
+                "device" in saved or "device" in explicit
+            )
+            picked = runtime.pick_device(merged["device"])
+            backend, auto_note = _resolve_auto(picked, device_explicit, str(merged["vae_choice"]))
+            merged["backend"] = base["backend"] = backend
+        rail, checked = check(merged, base)
         for field in explicit:  # a flag the user typed stands even where the check disagrees
             rail[field] = base[field]
         notes += [n for n in checked if not n.startswith(tuple(LABELS[f] for f in explicit))]

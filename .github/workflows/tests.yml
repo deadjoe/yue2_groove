@@ -32,7 +32,7 @@ jobs:
         run: |
           uv pip install --python .venv/bin/python \
             "yue2-infer @ git+https://github.com/multimodal-art-projection/YuE@${{ matrix.upstream }}" \
-            -e ".[test]" --overrides overrides/linux.txt
+            -e ".[test,gguf]" --overrides overrides/linux.txt
       - name: Static checks (ruff lint + format, pyright on the package, syntax)
         run: |
           .venv/bin/ruff check .

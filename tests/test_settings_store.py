@@ -265,3 +265,49 @@ def test_the_mps_dtype_warning_only_concerns_the_torch_engine(machine, monkeypat
     assert any(n.startswith("DTYPE bfloat16 on MPS") for n in notes)
     _, notes = store.check({**rail, "backend": "gguf"}, rail)
     assert not any(n.startswith("DTYPE") for n in notes)
+
+
+def _mac(machine) -> None:
+    machine["mps"] = machine["gguf"] = True
+
+
+def test_a_mac_with_the_binaries_gets_gguf_by_default(machine) -> None:
+    _mac(machine)
+    rail, _, _ = store.startup()
+    assert (rail["device"], rail["backend"]) == ("mps", "gguf")
+
+
+def test_a_saved_legacy_vae_keeps_the_reference_engine_on_auto(machine) -> None:
+    # saved before the GGUF engine became the Mac default: only the VAE was changed
+    _mac(machine)
+    rail, _ = store.factory()
+    store.write({**rail, "vae_choice": "legacy"}, rail)
+    rail, _, notes = store.startup()
+    assert (rail["vae_choice"], rail["backend"]) == ("legacy", "torch")
+    assert any("VAE LEGACY needs the torch backend" in n for n in notes)
+    assert not any("runs the standard VAE only" in n for n in notes)
+
+
+def test_a_legacy_vae_on_the_command_line_keeps_the_reference_engine(machine) -> None:
+    _mac(machine)
+    rail, _, _ = store.startup(vae="legacy")
+    assert rail["backend"] == "torch"
+
+
+def test_a_saved_cpu_device_keeps_the_reference_engine_on_auto(machine) -> None:
+    _mac(machine)
+    rail, _ = store.factory()
+    store.write({**rail, "device": "cpu"}, rail)
+    rail, _, _ = store.startup()
+    assert (rail["device"], rail["backend"]) == ("cpu", "torch")
+
+
+def test_a_backend_the_user_chose_is_kept(machine) -> None:
+    _mac(machine)
+    rail, _ = store.factory()
+    store.write({**rail, "backend": "torch"}, rail)
+    assert store.startup()[0]["backend"] == "torch"
+    store.write({**rail, "backend": "gguf", "vae_choice": "legacy"}, {**rail, "backend": "x"})
+    rail, _, notes = store.startup()
+    assert rail["backend"] == "gguf"  # explicit: the existing note says how to fix it
+    assert any("runs the standard VAE only" in n for n in notes)
