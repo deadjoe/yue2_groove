@@ -438,10 +438,10 @@ def gguf_lyric_model(backbone_file, model_dir, last_layer: int, device=None):
     and the layers past ``last_layer`` are never read.  Line times from a Q8_0 backbone
     match the BF16 checkpoint's (M1 Max, two songs, 69 lines: 68 identical, one 0.28 s
     apart)."""
-    import gguf
+    import gguf  # pyright: ignore[reportMissingImports] — the optional [gguf] extra
     import numpy as np
     import torch
-    from gguf.quants import dequantize
+    from gguf.quants import dequantize  # pyright: ignore[reportMissingImports]
     from yue2.modeling_yue2 import Backbone, YuE2Config
 
     config = YuE2Config.from_pretrained(str(model_dir), local_files_only=True)
