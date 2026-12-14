@@ -4,6 +4,7 @@ random YuE2 model, skipped when ``yue2`` is not installed)."""
 from __future__ import annotations
 
 import json
+import weakref
 
 import numpy as np
 import pytest
@@ -296,6 +297,15 @@ def test_gguf_lyric_model_reads_the_ar_layers_back(tiny_model, tmp_path, quantiz
     )
     assert got[0].shape == want[0].shape
     np.testing.assert_allclose(got[1], want[1], atol=0.05)
+    if quantized:  # the positions each frame attends to most: what the line times come from
+        assert (got[0][..., 0] == want[0][..., 0]).mean() >= 0.9
+    else:
+        np.testing.assert_array_equal(got[0], want[0])
+
+    # nothing but the caller holds the weights: dropping it frees them without a gc pass
+    gone = weakref.ref(model.model.embed_tokens.weight)
+    del model
+    assert gone() is None
 
 
 def test_lyric_trace_with_the_gguf_engine(tiny_model, tmp_path, monkeypatch):

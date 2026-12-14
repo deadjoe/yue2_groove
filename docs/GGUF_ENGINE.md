@@ -122,7 +122,10 @@ one line in the log and STATUS saying the engine would fit better; nothing else 
 
 - DEVICE does not apply either: yue2.cpp picks the best backend it finds (Metal / CUDA / Vulkan /
   CPU). An explicit `--device cpu` or `mps` does keep BACKEND=auto on the PyTorch engine — the
-  "torch cannot see the card" rule only fires when the device was chosen automatically.
+  "torch cannot see the card" rule only fires when the device was chosen automatically. The
+  same holds for a DEVICE saved in the settings rail.
+- A LEGACY or CUSTOM VAE (saved in the rail or given with `--vae`) keeps BACKEND=auto on the
+  PyTorch engine: this engine renders the standard YuE2-Vae only.
 
 Runs from this engine record `"backend": "gguf"`, the quant, the GGUF names and hashes, the source
 checkpoints' weight hashes, and the yue2.cpp version — both the pin the app was written against and

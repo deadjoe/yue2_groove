@@ -16,6 +16,7 @@ shows stage-level progress for those phases.
 from __future__ import annotations
 
 import contextlib
+import functools
 import inspect
 import sys
 import threading
@@ -474,13 +475,24 @@ def gguf_lyric_model(backbone_file, model_dir, last_layer: int, device=None):
         raise RuntimeError(f"The GGUF backbone lacks {missing[0]} (and {len(missing) - 1} more).")
     backbone.load_state_dict(weights, assign=True)
 
+    return _lyric_model_class()(backbone, config).eval()
+
+
+@functools.cache
+def _lyric_model_class():
+    import torch
+
     class LyricModel(torch.nn.Module):
-        def __init__(self):
+        """``.model`` and ``.config`` as :func:`lyric_attention` expects.  Given its parts as
+        arguments, not closing over them, so dropping the last reference frees the weights at
+        once instead of when the cycle collector runs."""
+
+        def __init__(self, backbone, config):
             super().__init__()
             self.model = backbone
             self.config = config
 
-    return LyricModel().eval()
+    return LyricModel
 
 
 def _empty_cache(device) -> None:
