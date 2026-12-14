@@ -16,9 +16,9 @@ Measured (docs/GGUF_ENGINE.md): with the reference run's tokens and noise, Q8_0'
 lands 24 dB from the CUDA reference — the same size as a CUDA → MPS platform change — and
 was not distinguishable from it in a blind ABX (6/12).  Q6_K and below degrade measurably.
 
-Selection: ``YUE2_GROOVE_BACKEND=auto`` (the default) picks this engine on a CUDA host whose
-card has less than ``YUE2_GROOVE_GGUF_VRAM_GIB`` (16) GiB and a yue2.cpp binary installed;
-otherwise the PyTorch engine.  BACKEND in the settings rail overrides either way.
+Selection: ``YUE2_GROOVE_BACKEND=auto`` (the default) picks this engine on Apple silicon and
+on a CUDA host whose card has less than ``YUE2_GROOVE_GGUF_VRAM_GIB`` (16) GiB, when a yue2.cpp
+binary is installed; otherwise the PyTorch engine.  BACKEND in the settings rail overrides either way.
 
 Layout: binaries in ``YUE2_GROOVE_YUE2CPP`` (default ``<repo>/bin/yue2cpp``, else PATH);
 GGUF files in ``YUE2_GROOVE_GGUF`` (default ``<repo>/models/gguf``), prepared on first use
@@ -251,13 +251,22 @@ VAE_NAME = "YuE2-Vae-F32.gguf"
 def auto_backend(device: str, total_vram_gib: float | None, *, installed: bool | None = None):
     """``(backend, reason)`` for BACKEND=auto.
 
-    The GGUF engine is chosen only for a CUDA card below the threshold with the binaries
-    installed; every other host keeps the reference PyTorch engine.  *reason* says why, for
-    the status line and the log — including why a small card did **not** get it.  Cards are
-    compared by their marketed size: a "16 GB" card reports 15.99 GiB and must count as 16.
+    The GGUF engine is chosen for Apple silicon and for a CUDA card below the threshold,
+    when the binaries are installed; every other host keeps the reference PyTorch engine.
+    On an M1 Max it wrote songs 2.2x faster than PyTorch on MPS (24 songs, 6 requests, fresh
+    seeds) with no loss a blind listen could find.  *reason* says why, for the status line
+    and the log — including why a host did **not** get it.  Cards are compared by their
+    marketed size: a "16 GB" card reports 15.99 GiB and must count as 16.
     """
     installed = available() if installed is None else installed
     threshold = vram_threshold_gib()
+    if device == "mps":
+        if not installed:
+            return "torch", (
+                "Apple silicon: the GGUF engine is faster here, but no yue2.cpp binaries are "
+                "installed (see docs/GGUF_ENGINE.md)"
+            )
+        return "gguf", f"auto: Apple silicon → GGUF {quant()} engine (Metal)"
     if total_vram_gib is None:
         return "torch", ""
     card_gb = round(total_vram_gib)
@@ -1551,7 +1560,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     say(f"gguf dir: {gguf_dir()}  quant: {quant()}  max_seq: {max_seq() or 'full context'}")
     vram = cuda_total_vram_gib()
-    backend, note = auto_backend("cuda" if vram is not None else "other", vram)
+    apple = sys.platform == "darwin" and platform.machine() == "arm64"
+    host = "cuda" if vram is not None else "mps" if apple else "other"
+    backend, note = auto_backend(host, vram)
     say(f"auto backend: {backend}" + (f" — {note}" if note else ""))
     return 0
 

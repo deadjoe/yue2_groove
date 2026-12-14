@@ -62,7 +62,7 @@ fit; BACKEND=auto picks per machine as the table says.
 
 | Machine | Memory | Engine the app picks | How far it was tested | Read |
 |---|---|---|---|---|
-| **macOS, Apple Silicon** | 32 GB+ unified memory (developed on 64 GB) | PyTorch on MPS | Developed and tested here, every release | [docs/MACOS_MPS.md](docs/MACOS_MPS.md) |
+| **macOS, Apple Silicon** | 32 GB+ unified memory (developed on 64 GB) | GGUF engine (Metal), 2.2× faster than PyTorch on MPS, once its binaries are installed | Developed and tested here, every release | [docs/MACOS_MPS.md](docs/MACOS_MPS.md) |
 | **Linux + NVIDIA, 16 GB or more** | 24 GB is upstream's validated configuration; 16 GB runs everything the app can produce | PyTorch on CUDA | Validated end to end — generation, Cover, memory budgets, reproducibility — in two sessions on L4 24 GB cards | [docs/LINUX_CUDA.md](docs/LINUX_CUDA.md) |
 | **Linux + NVIDIA, 8 – 15 GB** | 12 GB: full-length songs at any CFG; 8 GB: songs up to ~5 min (automatic context cap) | GGUF engine, once its binaries are installed | Run through the app on a 16 GB card (RTX A4000) and on an 8 GB card (RTX 2070, under Windows); no physical 12 GB card yet | [docs/GGUF_ENGINE.md](docs/GGUF_ENGINE.md), [docs/LOW_VRAM.md](docs/LOW_VRAM.md) |
 | **Windows + NVIDIA** | as Linux | GGUF engine under 16 GB (PyTorch's Windows build has no FlashAttention; the GGUF engine brings its own); PyTorch, slower, on bigger cards | Best effort: install, Cover and one full-length song (RTX 2070 8 GB) verified through the Pinokio launcher | [docs/LOW_VRAM.md §4](docs/LOW_VRAM.md) |
@@ -431,10 +431,10 @@ A second engine for the same model: YuE2 through [yue2.cpp](https://github.com/S
   the project already accepts (24 dB SNR with the reference's own tokens and noise), and a blind
   ABX could not tell the two apart (6/12). Every run records which engine made it; GGUF runs are
   never mixed with reference runs in a comparison.
-- **When it is used.** `--backend auto` (the default) picks it on a CUDA card under 16 GB — or an
-  NVIDIA card that a CPU-only torch cannot see — once its binaries are installed. Never
-  automatically on Apple Silicon or on 16 GB and up; BACKEND → **gguf** in the settings rail
-  switches by hand anywhere (a Mac composes faster with it too), and the choice is kept (see *Saved settings* under Configuration).
+- **When it is used.** `--backend auto` (the default) picks it on Apple silicon and on a CUDA card
+  under 16 GB — or an NVIDIA card that a CPU-only torch cannot see — once its binaries are
+  installed. Never automatically on a CUDA card of 16 GB and up; BACKEND in the settings rail
+  switches by hand either way, and the choice is kept (see *Saved settings* under Configuration).
 - **Getting it.** Pinokio installs it with Update and the Docker image carries it. By hand:
 
 ```bash

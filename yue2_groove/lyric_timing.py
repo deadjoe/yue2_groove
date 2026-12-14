@@ -6,7 +6,7 @@ word being sung.  Re-running the model once over a finished song's own saved tok
 every lyric line, with no extra model or download.  It works for any song a run folder
 holds, old ones included.
 
-``adapter.lyric_trace`` makes the trace (the PyTorch engine); this module turns a trace
+``adapter.lyric_trace`` makes the trace (in PyTorch, for either engine); this module turns a trace
 into line times and owns the ``lyrics-timing.json`` file.  Numpy only.
 
 The alignment, in short:

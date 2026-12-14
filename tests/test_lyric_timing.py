@@ -251,10 +251,82 @@ def test_lyric_trace_reads_a_run_folder_and_compute_saves_lines(tiny_model, tmp_
     assert lyric_timing.load(tmp_path) == lines
 
 
-def test_lyric_trace_refuses_the_gguf_engine(tmp_path):
-    from yue2_groove import adapter, gguf_engine
+def write_gguf(model, path, quantized=False):
+    """``model``'s tensors in a GGUF file, under the checkpoint's names (as the converter
+    writes them); 2-D weights as Q8_0 when ``quantized``."""
+    gguf = pytest.importorskip("gguf")
+    from gguf.quants import quantize
 
+    writer = gguf.GGUFWriter(str(path), "yue2")
+    for name, tensor in model.state_dict().items():
+        values = tensor.detach().float().numpy()
+        if quantized and values.ndim == 2 and values.shape[-1] % 32 == 0:
+            kind = gguf.GGMLQuantizationType.Q8_0
+            writer.add_tensor(name, quantize(values, kind), raw_dtype=kind)
+        else:
+            writer.add_tensor(name, values)
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+
+@pytest.mark.parametrize("quantized", [False, True])
+def test_gguf_lyric_model_reads_the_ar_layers_back(tiny_model, tmp_path, quantized):
+    from yue2_groove import adapter
+
+    tiny_model.config.save_pretrained(tmp_path)
+    write_gguf(tiny_model, tmp_path / "backbone.gguf", quantized)
+    model = adapter.gguf_lyric_model(tmp_path / "backbone.gguf", tmp_path, 1, device="cpu")
+    names = set(model.model.state_dict())
+    assert len(model.model.layers) == 2
+    assert not any("nar_" in name for name in names)
+    for name, value in model.model.state_dict().items():
+        expected = tiny_model.model.state_dict()[name].to(value.dtype)
+        tolerance = 0.02 if quantized else 0.0
+        assert float((value - expected).abs().max()) <= tolerance * (
+            1 + float(expected.abs().max())
+        )
+
+    ids = [151643] + list(range(100, 140)) + [151853 + c for c in range(60)]
+    span, audio_from, heads = (5, 30), 41, ((1, 3), (0, 1))
+    got = adapter.lyric_attention(model, ids, span, audio_from, heads, 4)
+    want = adapter.lyric_attention(
+        tiny_model.to(model.model.embed_tokens.weight.dtype), ids, span, audio_from, heads, 4
+    )
+    assert got[0].shape == want[0].shape
+    np.testing.assert_allclose(got[1], want[1], atol=0.05)
+
+
+def test_lyric_trace_with_the_gguf_engine(tiny_model, tmp_path, monkeypatch):
+    from yue2.protocol import ABC_END, ABC_START, EOD, MUSIC_START, SongRequest
+
+    from yue2_groove import adapter, gguf_engine, lyric_timing
+
+    request = SongRequest(style="pop", lyrics="[Verse]\nla la\nsecond line", cot="full")
+    tokenizer = CharTokenizer()
+    prefix = [EOD, *tokenizer.encode(request.text()), ABC_START, 500, 501, ABC_END, MUSIC_START]
+    (tmp_path / "request.json").write_text(json.dumps(request.to_dict()))
+    np.save(tmp_path / "prefix.npy", np.asarray(prefix, np.int32))
+    np.save(tmp_path / "semantic.npy", np.arange(40, dtype=np.int32))
+    tiny_model.config.save_pretrained(tmp_path)
+    write_gguf(tiny_model, tmp_path / "backbone.gguf")
+    monkeypatch.setattr(adapter, "text_tokenizer", lambda model_dir: tokenizer)
+    built = []
+    real = adapter.gguf_lyric_model
+
+    def on_cpu(backbone, model_dir, last_layer):
+        built.append((backbone, model_dir, last_layer))
+        return real(backbone, model_dir, last_layer, device="cpu")
+
+    monkeypatch.setattr(adapter, "gguf_lyric_model", on_cpu)
+    monkeypatch.setattr(lyric_timing, "HEADS", ((2, 3), (1, 0), (0, 1), (0, 0)))
     pipe = object.__new__(gguf_engine.GgufPipeline)
-    with pytest.raises(NotImplementedError):
-        adapter.lyric_trace(pipe, tmp_path)
+    pipe.backbone, pipe.model_dir = tmp_path / "backbone.gguf", tmp_path
+
+    lines = lyric_timing.compute(pipe, tmp_path)
+
+    assert built == [(tmp_path / "backbone.gguf", tmp_path, 2)]
+    assert [line["text"] for line in lines] == ["la la", "second line"]
     assert adapter.lyric_trace_engine(pipe) == "gguf"
+    assert json.loads((tmp_path / lyric_timing.FILE).read_text())["engine"] == "gguf"

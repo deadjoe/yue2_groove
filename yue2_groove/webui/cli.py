@@ -45,8 +45,8 @@ def main():
         "--backend",
         default=os.environ.get("YUE2_GROOVE_BACKEND") or None,
         choices=runtime.BACKEND_MODES,
-        help="Inference engine: torch (reference), torch-eager, gguf (yue2.cpp, for cards "
-        "under 16 GB) or auto — the VRAM rule (or set YUE2_GROOVE_BACKEND)",
+        help="Inference engine: torch (reference), torch-eager, gguf (yue2.cpp: Apple silicon "
+        "and cards under 16 GB) or auto — picks per machine (or set YUE2_GROOVE_BACKEND)",
     )
     parser.add_argument(
         "--model",

@@ -32,10 +32,10 @@ clear configuration error and the rest of the UI keeps working.
 * ``YUE2_GROOVE_TRANSCRIPTIONS``    where transcription outputs are written (default:
                                     ``<runs>/transcriptions``)
 
-The GGUF engine (``yue2_groove.gguf_engine``: YuE2 through yue2.cpp, for cards under
-16 GB) is selected and located by:
+The GGUF engine (``yue2_groove.gguf_engine``: YuE2 through yue2.cpp, for Apple silicon and
+cards under 16 GB) is selected and located by:
 
-* ``YUE2_GROOVE_BACKEND``       ``auto`` (default: the VRAM rule) / ``torch`` / ``torch-eager`` /
+* ``YUE2_GROOVE_BACKEND``       ``auto`` (default: Apple silicon and the VRAM rule) / ``torch`` / ``torch-eager`` /
                                 ``gguf``; the same as ``--backend``
 * ``YUE2_GROOVE_GGUF_VRAM_GIB`` the rule's threshold: a CUDA card below it gets ``gguf`` (16)
 * ``YUE2_GROOVE_YUE2CPP``       directory of the yue2.cpp binaries (default ``<repo>/bin/yue2cpp``,
