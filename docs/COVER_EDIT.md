@@ -237,7 +237,9 @@ a support guarantee.
   are loaded per call (the Hugging Face cache is shared, so disk is not duplicated).
 - SheetSage2: CUDA is the validated path; `mps`/`cpu` are offered but untested. Long inputs take
   longer and use more memory; use MAX SECONDS only when cropping is intended.
-- Model weights (YuE2, SheetSage2, MERT-v2-FullSong) are **CC BY-NC 4.0 (non-commercial)**.
+- Model weights (YuE2, SheetSage2, MERT-v2-FullSong) are **CC BY-NC 4.0**. YuE2 adds a permission
+  for individual creators to publish and sell what they generate; it does not name the other two
+  (see [Model license](../README.md#model-license)).
   This repository ships no weights and is not affiliated with the model authors.
 - Transcription accuracy, symbolic score checks and listening quality are separate claims; do
   not report a passing check as proof that the generated audio realized the score.

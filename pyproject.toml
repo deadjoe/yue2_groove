@@ -22,7 +22,7 @@ classifiers = [
 ]
 # The YuE2 runtime itself (`yue2-infer`) is not on PyPI; install it from a clone of
 # https://github.com/multimodal-art-projection/YuE into the same environment (see README),
-# or use the `yue2` extra below to pull a pinned tag straight from GitHub.
+# or use the `yue2` extra below to pull a pinned commit straight from GitHub.
 dependencies = [
     "gradio==6.17.3",
     "numpy",
@@ -33,7 +33,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-yue2 = ["yue2-infer @ git+https://github.com/multimodal-art-projection/YuE@yue2-v0.1.6"]
+# The commit that put YuE2's code under Apache-2.0: the same runtime files as the yue2-v0.1.6
+# tag, whose own LICENSE is still CC BY-NC 4.0.
+yue2 = ["yue2-infer @ git+https://github.com/multimodal-art-projection/YuE@fbd00cca9aaaa2c0601b65b992921367642b8d5e"]
 # the GGUF engine converts the checkpoints with yue2.cpp's converter (vendored), which
 # needs the gguf writer; the binaries themselves come from the release assets
 gguf = ["gguf>=0.10"]

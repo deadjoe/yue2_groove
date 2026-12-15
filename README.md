@@ -55,7 +55,7 @@ that fail loudly when an upstream release changes something the UI depends on.
 
 Python 3.10 or newer, [uv](https://docs.astral.sh/uv/) (`pip` also works, see below), about
 8 GB of disk for the model weights (`m-a-p/YuE2-3B` + `m-a-p/YuE2-Vae`, downloaded from Hugging
-Face on first use; licensed **CC BY-NC 4.0**, non-commercial, by the YuE2 project) — and one of
+Face on first use; see [Model license](#model-license)) — and one of
 these machines. The app has two engines: **PyTorch**, upstream's reference configuration, and the
 optional **GGUF engine** (the same model, 8-bit, through yue2.cpp) for cards the reference does not
 fit; BACKEND=auto picks per machine as the table says.
@@ -125,7 +125,7 @@ That path installs YuE2 + Cover (SheetSage2 / MERT2) for you. The manual steps b
    uv pip install --python .venv/bin/python ../YuE -e . --overrides overrides/linux.txt
    ```
 
-   Prefer not to clone YuE2 at all? The `yue2` extra pulls the pinned upstream tag
+   Prefer not to clone YuE2 at all? The `yue2` extra pulls the pinned upstream commit
    straight from GitHub: `uv pip install --python .venv/bin/python -e ".[yue2]" --overrides overrides/macos.txt`
    (CI pins the same revision explicitly, and also runs the suite against upstream `main`).
 
@@ -459,7 +459,7 @@ matrix is:
 
 | yue2-groove | YuE2 (`yue2-infer`) | Notes |
 |---|---|---|
-| 0.8.x | `yue2-v0.1.6` | NAR/VAE progress via an internal hook; a [pull request](https://github.com/multimodal-art-projection/YuE/pull/173) adds a public `on_progress` callback that the UI uses automatically once merged |
+| 0.8.x and later | 0.1.6 (commit `fbd00cc`) | NAR/VAE progress via an internal hook; a [pull request](https://github.com/multimodal-art-projection/YuE/pull/173) adds a public `on_progress` callback that the UI uses automatically once merged |
 
 SheetSage2 is used only by 02 COVER, through its Transformers interface
 (`AutoModel.from_pretrained(..., trust_remote_code=True)` then `transcribe(..., melody_only=True)`).
@@ -523,10 +523,21 @@ byte-identical copy (see NOTICE).  Conventions and module boundaries: `CONTRIBUT
 ## Credits and license
 
 - [YuE2](https://github.com/multimodal-art-projection/YuE) by the Multimodal Art Projection
-  team — the model and the `yue2` runtime (Apache 2.0). Model weights: CC BY-NC 4.0.
+  team — the model and the `yue2` runtime (Apache 2.0 since commit `fbd00cc`, which this app
+  pins; the `yue2-v0.1.6` tag has the same code under CC BY-NC 4.0). Weights: see below.
 - [SheetSage2](https://huggingface.co/m-a-p/SheetSage2) and
   [MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong) — optional audio→score
   models for 02 COVER, loaded from their public snapshots. Weights: CC BY-NC 4.0.
 - [abcjs](https://github.com/paulrosen/abcjs) renders the scores (MIT).
 - This repository: Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).
   Not affiliated with or endorsed by the YuE2 authors.
+
+### Model license
+
+The YuE2 weights are under CC BY-NC 4.0 with an
+[additional permission](https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE)
+from the YuE2 project: people creating in an individual capacity may generate songs free of charge
+and publish, sell or license them, subject to its responsible-use conditions. It does not cover
+commercial use of the weights by companies, or selling the weights; companies should contact the
+YuE2 project. SheetSage2 and MERT-v2-FullSong (02 COVER) are CC BY-NC 4.0, and that permission does
+not name them. This is a summary, not legal advice; the license text decides.

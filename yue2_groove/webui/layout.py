@@ -21,6 +21,8 @@ from . import (
     tools_tab,
 )
 
+MODEL_LICENSE_URL = "https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE"
+
 
 def _components(scope: dict) -> SimpleNamespace:
     """The Gradio objects a builder created, by their local names (its return value)."""
@@ -908,7 +910,7 @@ def build_ui(defaults: dict) -> gr.Blocks:
 </div>"""
     footer = f"""
 <div id="bb-footer">
-  <span>YUE2-INFER 0.1.6 · GROOVE {__version__} · MODEL WEIGHTS CC BY-NC 4.0 (NON-COMMERCIAL)</span>
+  <span>YUE2-INFER 0.1.6 · GROOVE {__version__} · MODEL WEIGHTS <a href="{MODEL_LICENSE_URL}" target="_blank" rel="noopener">CC BY-NC 4.0 + CREATOR PERMISSION</a></span>
   <span>Developed by DEADJOE@GITHUB(<a href="https://github.com/deadjoe/yue2_groove" target="_blank" rel="noopener">yue2_groove</a>)</span>
 </div>"""
 

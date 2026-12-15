@@ -53,8 +53,8 @@ it for a launch, and the last choice is remembered per browser otherwise.
 Visual language: Bearbone Design System v0.2 (warm near-black ground family + ivory ink,
 1px strokes, no shadows/gradients, monospace), with a dark and a bright scene.
 
-Model weights are CC BY-NC 4.0 (non-commercial); this UI is not affiliated with the
-YuE2 authors.
+Model weights are CC BY-NC 4.0 with an additional permission for individual creators (see
+README, Model license); this UI is not affiliated with the YuE2 authors.
 """
 
 from __future__ import annotations
