@@ -2,13 +2,18 @@ YUE2 // GROOVE
 Copyright 2026 DEADJOE
 
 This product is an unofficial front end for YuE2 and is not affiliated with the
-YuE2 authors. Model weights are distributed separately under CC BY-NC 4.0
-(non-commercial) by the YuE2 project; this repository ships no weights.
+YuE2 authors. Model weights are distributed separately by the YuE2 project under
+CC BY-NC 4.0 with an additional permission for individual creators, who may publish
+and sell the music they generate; companies need a commercial license. See
+https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE
+This repository ships no weights.
 
 This product includes software developed by the YuE2 project
 (https://github.com/multimodal-art-projection/YuE), licensed under the
 Apache License, Version 2.0. The files below are byte-identical copies taken at
-upstream tag yue2-v0.1.6 (commit 9c6c4b3):
+upstream commit fbd00cc, the one that licensed the repository's code and skill under
+Apache-2.0. Their contents are the same at the earlier tag yue2-v0.1.6 (commit 9c6c4b3),
+which carried CC BY-NC 4.0:
   - yue2_groove/vendor/abc_tools.py   (from skills/yue2-music/scripts/abc_tools.py)
   - yue2_groove/vendor/listen.py      (from skills/yue2-music/scripts/listen.py)
   - yue2_groove/examples/melody.abc   (from examples/melody.abc)
@@ -25,7 +30,10 @@ This product includes software from yue2.cpp (https://github.com/ServeurpersoCom
 Copyright (c) 2023-2026 The yue2.cpp authors, MIT License:
   - yue2_groove/vendor/yue2cpp_convert.py   (byte-identical copy of convert.py at commit e8b39f7)
 The yue2.cpp binaries the optional GGUF engine runs are built from that commit by
-.github/workflows/yue2cpp.yml and distributed as release assets with yue2.cpp's LICENSE inside.
+.github/workflows/yue2cpp.yml and distributed as release assets with the licenses of yue2.cpp
+and the code it builds in (ggml, yyjson, llamafile's sgemm) inside. The Linux and Windows
+assets also carry NVIDIA CUDA runtime libraries, under the NVIDIA CUDA Toolkit EULA
+(https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html).
 
 This product includes abcjs (https://github.com/paulrosen/abcjs),
 Copyright (c) 2009-2026 Paul Rosen and Gregory Dyke, MIT License;

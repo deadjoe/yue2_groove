@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - upstream: yue2-v0.1.6      # the tag this release is validated against
+          - upstream: fbd00cca9aaaa2c0601b65b992921367642b8d5e  # 0.1.6 under Apache-2.0; same commit as pyproject.toml
             required: true
           - upstream: main             # advisory: upstream's moving head
             required: false

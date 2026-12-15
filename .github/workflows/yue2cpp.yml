@@ -1,7 +1,9 @@
 # Builds the yue2.cpp binaries the GGUF engine (yue2_groove/gguf_engine.py) runs, at the
 # commit that module pins, for the three platforms the app supports — and attaches them to
 # the app's GitHub release so the launcher and `python -m yue2_groove.gguf_engine install`
-# can fetch them.  yue2.cpp is MIT (its LICENSE ships inside every archive).
+# can fetch them.  yue2.cpp is MIT; its license and those of the code it builds in ship inside
+# every archive.  yue-server is left out: the app never runs it, and its embedded web page would
+# bring more third-party code along.
 #
 #   release published  → build all three, upload as release assets (yue2cpp-<pin>-<platform>)
 #   workflow_dispatch  → build, upload as workflow artifacts; with `release_tag`, also attach
@@ -70,11 +72,30 @@ jobs:
             -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_VULKAN=ON -DGGML_BACKEND_DL=ON \
             -DGGML_BLAS=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}"
           cmake --build build --config Release -j "$(nproc)"
+      - name: Licenses of what the binaries contain
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp LICENSE dist/LICENSE.yue2cpp
+          cp ggml/LICENSE dist/LICENSE.ggml
+          # yyjson and llamafile's sgemm carry their license only as the header of the source
+          sed -n '1,/\*\//p' vendor/yyjson/yyjson.h > dist/LICENSE.yyjson
+          sed -n '1,/^$/p' ggml/src/ggml-cpu/llamafile/sgemm.cpp > dist/LICENSE.llamafile-sgemm
+          grep -q "Copyright (c) 2020 YaoYuan" dist/LICENSE.yyjson
+          grep -q "Mozilla Foundation" dist/LICENSE.llamafile-sgemm
+          for f in dist/LICENSE.*; do grep -qi "permission is hereby granted" "$f"; done
+          cat > dist/NOTICE.cuda <<'EOF'
+          This archive contains NVIDIA CUDA runtime libraries (cudart, cublas, cublasLt),
+          copyright NVIDIA Corporation, redistributed unmodified under the NVIDIA CUDA Toolkit
+          End User License Agreement, Attachment A:
+          https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html
+          They are here for the programs in this archive only and are not open source.
+          EOF
       - name: Package
         run: |
           set -e
           mkdir -p dist
-          cp build/yue-synth build/yue-plan build/yue-server build/yue-transcribe \
+          cp build/yue-synth build/yue-plan build/yue-transcribe \
              build/neural-codec build/quantize build/mp3-codec dist/
           find build -name 'libggml*.so*' -exec cp -P {} dist/ \;
           # the CUDA runtime the cuda backend needs on a machine that has only the driver
@@ -89,7 +110,6 @@ jobs:
           for lib in dist/libggml*.so*; do
             [ -L "$lib" ] || patchelf --set-rpath '$ORIGIN' "$lib" || true
           done
-          cp LICENSE dist/LICENSE.yue2cpp
           echo "yue2.cpp ${YUE2CPP_SHORT} linux-x64 cuda12.8 vulkan cpu" > dist/VERSION
           tar -C dist -czf "yue2cpp-${YUE2CPP_SHORT}-linux-x64.tar.gz" .
       - name: Contents and smoke test
@@ -131,18 +151,29 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_BLAS=ON
           cmake --build build --config Release -j "$(sysctl -n hw.ncpu)"
+      - name: Licenses of what the binaries contain
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp LICENSE dist/LICENSE.yue2cpp
+          cp ggml/LICENSE dist/LICENSE.ggml
+          # yyjson and llamafile's sgemm carry their license only as the header of the source
+          sed -n '1,/\*\//p' vendor/yyjson/yyjson.h > dist/LICENSE.yyjson
+          sed -n '1,/^$/p' ggml/src/ggml-cpu/llamafile/sgemm.cpp > dist/LICENSE.llamafile-sgemm
+          grep -q "Copyright (c) 2020 YaoYuan" dist/LICENSE.yyjson
+          grep -q "Mozilla Foundation" dist/LICENSE.llamafile-sgemm
+          for f in dist/LICENSE.*; do grep -qi "permission is hereby granted" "$f"; done
       - name: Package
         run: |
           set -e
           mkdir -p dist
           cd build
-          for bin in yue-synth yue-plan yue-server yue-transcribe neural-codec quantize mp3-codec; do
+          for bin in yue-synth yue-plan yue-transcribe neural-codec quantize mp3-codec; do
             install_name_tool -add_rpath @executable_path "$bin"
             cp "$bin" ../dist/
           done
           cp -P libggml*.dylib ../dist/
           cd ..
-          cp LICENSE dist/LICENSE.yue2cpp
           echo "yue2.cpp ${YUE2CPP_SHORT} macos-arm64 metal" > dist/VERSION
           tar -C dist -czf "yue2cpp-${YUE2CPP_SHORT}-macos-arm64-metal.tar.gz" .
       - name: Contents and smoke test
@@ -204,18 +235,36 @@ jobs:
             -DCMAKE_CUDA_ARCHITECTURES="$env:CUDA_ARCHS" `
             -DCMAKE_PREFIX_PATH="$PWD/spirv-headers/install"
           cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+      - name: Licenses of what the binaries contain
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp LICENSE dist/LICENSE.yue2cpp
+          cp ggml/LICENSE dist/LICENSE.ggml
+          # yyjson and llamafile's sgemm carry their license only as the header of the source
+          sed -n '1,/\*\//p' vendor/yyjson/yyjson.h > dist/LICENSE.yyjson
+          sed -n '1,/^$/p' ggml/src/ggml-cpu/llamafile/sgemm.cpp > dist/LICENSE.llamafile-sgemm
+          grep -q "Copyright (c) 2020 YaoYuan" dist/LICENSE.yyjson
+          grep -q "Mozilla Foundation" dist/LICENSE.llamafile-sgemm
+          for f in dist/LICENSE.*; do grep -qi "permission is hereby granted" "$f"; done
+          cat > dist/NOTICE.cuda <<'EOF'
+          This archive contains NVIDIA CUDA runtime libraries (cudart, cublas, cublasLt),
+          copyright NVIDIA Corporation, redistributed unmodified under the NVIDIA CUDA Toolkit
+          End User License Agreement, Attachment A:
+          https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html
+          They are here for the programs in this archive only and are not open source.
+          EOF
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Path dist | Out-Null
-          Get-ChildItem -Recurse build -Include yue-*.exe, neural-codec.exe, quantize.exe, mp3-codec.exe, ggml*.dll |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Get-ChildItem -Recurse build -Include yue-synth.exe, yue-plan.exe, yue-transcribe.exe, neural-codec.exe, quantize.exe, mp3-codec.exe, ggml*.dll |
             ForEach-Object { Copy-Item $_.FullName dist\ }
           # the CUDA runtime the cuda backend needs on a machine that has only the driver
           $cuda = $env:CUDA_PATH
           foreach ($dll in @("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")) {
             Copy-Item (Join-Path $cuda "bin\$dll") dist\
           }
-          Copy-Item LICENSE dist\LICENSE.yue2cpp
           "yue2.cpp $env:YUE2CPP_SHORT windows-x64 cuda12.8 vulkan cpu" | Out-File -Encoding ascii dist\VERSION
           Compress-Archive -Path dist\* -DestinationPath "yue2cpp-$env:YUE2CPP_SHORT-windows-x64.zip"
       - name: Contents and smoke test
