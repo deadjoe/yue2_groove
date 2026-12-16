@@ -53,7 +53,7 @@ include = ["yue2_groove*"]
 
 [tool.setuptools.package-data]
 yue2_groove = ["static/*", "examples/*.abc", "vendor/*.py", "vendor/instrumental/*.py",
-               "vendor/instrumental/LICENSE"]
+               "vendor/instrumental/LICENSE", "vendor/yue2cpp_licenses/*"]
 
 # Project-mode uv commands resolve all extras, including YuE2's torch==2.10.0.
 # Keep the macOS MPS fix even when uv run/sync is used without --overrides.
