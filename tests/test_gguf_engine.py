@@ -584,6 +584,7 @@ def test_install_unpacks_this_platforms_asset(tmp_path, monkeypatch):
     assert dest == tmp_path / "bin" and gguf_engine._binary(dest, "yue-synth") is not None
     if os.name != "nt":
         assert os.access(dest / "yue-synth", os.X_OK)
+    assert (dest / "LICENSE.ggml").is_file()  # this archive carried no licenses
     assert said[-1].startswith("yue2.cpp test")
     gguf_engine.install_binaries(tmp_path / "bin2", tag="latest", say=said.append)
     assert seen["url"] == f"{gguf_engine.RELEASES}/latest/download/{asset}"
@@ -1029,6 +1030,47 @@ def test_install_skips_an_install_already_at_the_pin(tmp_path, monkeypatch):
     (dest / "VERSION").write_text("yue2.cpp 0000000 macos-arm64 metal\n")  # an older pin: downloads
     with pytest.raises(BaseException, match="downloaded although"):
         gguf_engine.install_binaries(dest, say=said.append)
+
+
+def test_update_adds_the_licenses_an_older_install_lacks(tmp_path, monkeypatch):
+    """Archives from before the licenses were added keep their pin: no download, texts added."""
+
+    def urlopen(url, timeout=0):
+        pytest.fail("downloaded although already installed")
+
+    monkeypatch.setattr(gguf_engine.urllib.request, "urlopen", urlopen)
+    texts = {"LICENSE.ggml", "LICENSE.llamafile-sgemm", "LICENSE.yue2cpp", "LICENSE.yyjson"}
+    for cuda, expected in (
+        (None, texts),
+        ("cudart64_12.dll", texts | {"NOTICE.cuda"}),
+        ("libcudart.so.12", texts | {"NOTICE.cuda"}),
+    ):
+        dest = tmp_path / (cuda or "metal")
+        dest.mkdir()
+        (dest / "VERSION").write_text(f"yue2.cpp {gguf_engine.YUE2CPP_PIN} test\n")
+        (dest / "yue-synth").write_bytes(b"#!/bin/sh\n")
+        (dest / "LICENSE.yue2cpp").write_text("kept")
+        if cuda:
+            (dest / cuda).write_bytes(b"")
+        gguf_engine.install_binaries(dest)
+        found = {p.name for p in dest.iterdir() if p.name.startswith(("LICENSE", "NOTICE"))}
+        assert found == expected
+        assert (dest / "LICENSE.yue2cpp").read_text() == "kept"
+        assert "Mozilla Foundation" in (dest / "LICENSE.llamafile-sgemm").read_text()
+        assert gguf_engine.add_licenses(dest) == []  # the next update has nothing to do
+
+
+def test_a_read_only_install_is_still_used(tmp_path, monkeypatch):
+    (tmp_path / "VERSION").write_text(f"yue2.cpp {gguf_engine.YUE2CPP_PIN} test\n")
+    (tmp_path / "yue-synth").write_bytes(b"#!/bin/sh\n")
+
+    def refuse(*_args):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(gguf_engine.shutil, "copyfile", refuse)
+    said = []
+    assert gguf_engine.install_binaries(tmp_path, say=said.append) == tmp_path
+    assert "could not add" in said[0] and said[-1].startswith("already installed")
 
 
 def test_small_cards_get_the_context_cap_by_default(monkeypatch):

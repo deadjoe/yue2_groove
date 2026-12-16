@@ -1,0 +1,5 @@
+This archive contains NVIDIA CUDA runtime libraries (cudart, cublas, cublasLt),
+copyright NVIDIA Corporation, redistributed unmodified under the NVIDIA CUDA Toolkit
+End User License Agreement, Attachment A:
+https://docs.nvidia.com/cuda/archive/12.8.1/eula/index.html
+They are here for the programs in this archive only and are not open source.

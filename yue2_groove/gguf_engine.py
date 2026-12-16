@@ -1450,6 +1450,22 @@ def _fetch(url: str) -> bytes:
         return response.read()
 
 
+def add_licenses(directory: Path) -> list[str]:
+    """Copy the license files a yue2.cpp install lacks into *directory*; returns their names.
+
+    Archives built before the licenses of ggml, yyjson and llamafile were added stay installed
+    while the pin is unchanged, so the texts come from this package, not from another download.
+    Files already there are kept. The CUDA notice goes only where CUDA libraries are."""
+    added = []
+    for source in sorted((Path(__file__).parent / "vendor" / "yue2cpp_licenses").iterdir()):
+        target = directory / source.name
+        if target.exists() or (source.suffix == ".cuda" and not any(directory.glob("*cudart*"))):
+            continue
+        shutil.copyfile(source, target)
+        added.append(source.name)
+    return added
+
+
 def install_binaries(
     dest: Path | None = None, *, tag: str | None = None, say=None, force: bool = False
 ) -> Path:
@@ -1465,6 +1481,11 @@ def install_binaries(
     say = say or (lambda _m: None)
     dest = Path(dest or (repo_root() / "bin" / "yue2cpp"))
     if not force and installed_version(dest) == YUE2CPP_PIN and _binary(dest, "yue-synth"):
+        try:
+            if added := add_licenses(dest):
+                say(f"added license files: {', '.join(added)}")
+        except OSError as exc:  # a read-only install still runs
+            say(f"could not add the license files: {exc}")
         say(f"already installed: yue2.cpp {YUE2CPP_PIN} in {dest}")
         return dest
     asset = platform_asset()
@@ -1508,6 +1529,7 @@ def install_binaries(
             path = dest / name
             if path.is_file():
                 path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    add_licenses(dest)  # an archive from an earlier release may lack some
     version_file = dest / "VERSION"
     say(version_file.read_text().strip() if version_file.is_file() else f"unpacked into {dest}")
     return dest
