@@ -444,6 +444,11 @@ def render_info_html(item: dict, det: dict) -> str:
     )
     if generation.get("ode_evaluations"):  # a GGUF run: the two solvers spend them differently
         ode += f" · {generation['ode_evaluations']} evaluations"
+    if generation.get("ode_fallback_chunks"):
+        ode += (
+            f" · {generation['ode_fallback_chunks']} of {generation.get('ode_chunks', '?')} chunks"
+            f" fell back from {generation.get('ode_fallback_from')} to midpoint"
+        )
     # local_env.json (a sidecar written by the web UI) records the device/dtype that
     # actually ran; upstream's config.json hardcodes model_dtype=bfloat16, so the two
     # disagree after an explicit float32 cast -- shown only when they differ.

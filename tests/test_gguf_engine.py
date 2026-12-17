@@ -925,11 +925,64 @@ def test_ode_steps_setting_maps_to_the_solver():
     assert [gguf_engine.solver_steps("abm3", n) for n in (4, 16, 32, 64)] == [12, 12, 24, 48]
 
 
-def test_a_fallback_inside_the_engine_is_recorded(tmp_path, monkeypatch, model_dir):
-    """The engine re-renders with midpoint when abm3 diverges; the run must say so."""
-    line = "[NAR] Fallback: abm3 gave no usable result, solving with midpoint in 32 steps"
-    stub = SYNTH_STUB.replace('"[NAR] Step 32/32', f'"{line}",\n                 "[NAR] Step 32/32')
-    assert line in stub
+ABM3_SOLVED = "[NAR] Solved: T_lat=431, 1 variations, 24 steps of abm3, 9000 ms (375.0 ms/step)"
+MIDPOINT_SOLVED = "[NAR] Solved: T_lat=431, 1 variations, 32 steps, 16000 ms (500.0 ms/step)"
+FALLBACK = "[NAR] Fallback: abm3 gave no usable result, solving with midpoint in 32 steps"
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        # an engine whose log names no chunks: nothing to add
+        ([], {"ode_method": "abm3", "ode_evaluations": 24}),
+        (
+            [ABM3_SOLVED, ABM3_SOLVED],
+            {"ode_method": "abm3", "ode_evaluations": 24, "ode_chunks": 2},
+        ),
+        (
+            [FALLBACK, MIDPOINT_SOLVED],
+            {
+                "ode_method": "midpoint",
+                "ode_evaluations": 64,
+                "ode_chunks": 1,
+                "ode_fallback_from": "abm3",
+                "ode_fallback_chunks": 1,
+                "ode_evaluations_total": 24 + 64,
+            },
+        ),
+        (  # one chunk of three: the song is still an abm3 song
+            [ABM3_SOLVED, FALLBACK, MIDPOINT_SOLVED, ABM3_SOLVED],
+            {
+                "ode_method": "abm3",
+                "ode_evaluations": 24,
+                "ode_chunks": 3,
+                "ode_fallback_from": "abm3",
+                "ode_fallback_chunks": 1,
+                "ode_evaluations_total": 3 * 24 + 64,
+            },
+        ),
+    ],
+)
+def test_the_record_says_what_each_chunk_was_solved_with(tmp_path, lines, expected):
+    """The engine re-renders a chunk with midpoint when abm3 diverges; the run must say so."""
+    log = gguf_engine.ChildLog()
+    for line in lines:
+        gguf_engine.parse_line(line, log)
+    pipe = make_pipe(tmp_path, tmp_path)
+    pipe.solver = "abm3"
+    request = adapter.song_request(style="pop", lyrics="la", cot="full", seed=3)
+    generation = pipe.config_dict(request, sampling(), sampling())["generation"]
+    generation.update(pipe._solved(log))
+    ode = {k: v for k, v in generation.items() if k.startswith("ode_") and k != "ode_steps"}
+    assert ode == expected
+
+
+def test_a_fallback_reaches_the_saved_config(tmp_path, monkeypatch, model_dir):
+    stub = SYNTH_STUB.replace(
+        '"[NAR] Step 32/32',
+        f'"{FALLBACK}",\n                 "{MIDPOINT_SOLVED}",\n                 "[NAR] Step 32/32',
+    )
+    assert FALLBACK in stub
     patch_binaries(monkeypatch, {"yue-synth": write_stub(tmp_path, "yue-synth", stub)})
     pipe = make_pipe(tmp_path, model_dir)
     pipe.solver = "abm3"
@@ -937,7 +990,7 @@ def test_a_fallback_inside_the_engine_is_recorded(tmp_path, monkeypatch, model_d
     song = adapter.generate(pipe, request, abc_sampling=sampling(), semantic_sampling=sampling())
     generation = song.config["generation"]
     assert generation["ode_method"] == "midpoint" and generation["ode_evaluations"] == 64
-    assert generation["ode_fallback_from"] == "abm3"
+    assert generation["ode_fallback_from"] == "abm3" and generation["ode_fallback_chunks"] == 1
 
 
 def test_abm3_reaches_the_engine_and_the_record(tmp_path, monkeypatch, model_dir):

@@ -86,7 +86,10 @@ The same 4:42 request and seed, start to finish on the M1 Max:
   evaluations are 2.18, 0.70, 0.48, 0.17 and 0.08 % off.
 - `midpoint` is the fallback: for an installed engine without abm3, and, inside the engine, for a
   render that ends in unusable values. `YUE2_GROOVE_GGUF_SOLVER=midpoint` forces it. `config.json`
-  records `ode_method`, `ode_evaluations` and, after a fallback, `ode_fallback_from`.
+  records `ode_method`, `ode_evaluations` (per chunk) and `ode_chunks`: a small context solves a long
+  song in several chunks, each with its own fallback. After one, `ode_fallback_from`,
+  `ode_fallback_chunks` and `ode_evaluations_total` (abandoned passes included) are there too, and
+  `ode_method` says `midpoint` only if every chunk fell back.
 - The PyTorch engine keeps upstream's midpoint. abm3 on Vulkan has not been run.
 
 On the RTX 2070 8 GB (Windows, CUDA, the 12 288 context cap), dda3571-g1 with abm3 made a song of
