@@ -1,5 +1,6 @@
-# Builds the yue2.cpp binaries the GGUF engine (yue2_groove/gguf_engine.py) runs, at the
-# commit that module pins, for the three platforms the app supports — and attaches them to
+# Builds the yue2.cpp binaries the GGUF engine (yue2_groove/gguf_engine.py) runs — the upstream
+# commit engine/yue2cpp/PIN names with the patches beside it (engine/yue2cpp/README.md) — for
+# the three platforms the app supports, and attaches them to
 # the app's GitHub release so the launcher and `python -m yue2_groove.gguf_engine install`
 # can fetch them.  yue2.cpp is MIT; its license and those of the code it builds in ship inside
 # every archive.  yue-server is left out: the app never runs it, and its embedded web page would
@@ -7,11 +8,11 @@
 #
 #   release published  → build all three, upload as release assets (yue2cpp-<pin>-<platform>)
 #   workflow_dispatch  → build, upload as workflow artifacts; with `release_tag`, also attach
-#   push touching this file (a pin bump, on any branch) → build, workflow artifacts only
+#   push touching this file or engine/yue2cpp (a pin or patch change, on any branch) → build,
+#   workflow artifacts only
 #   (branches only: a tag push ignores `paths` and would build a duplicate of the release run)
 #
-# Keep `YUE2CPP_SHORT` equal to `gguf_engine.YUE2CPP_PIN` (and `YUE2CPP_REF` its full SHA); tests/test_gguf_engine.py does not
-# check that (it cannot see this file) — the release ritual does.
+# PIN and `gguf_engine.YUE2CPP_PIN` name the same build; tests/test_gguf_engine.py checks that.
 name: yue2.cpp binaries
 
 on:
@@ -19,7 +20,7 @@ on:
     types: [published]
   push:
     branches: ["**"]
-    paths: [".github/workflows/yue2cpp.yml"]
+    paths: [".github/workflows/yue2cpp.yml", "engine/yue2cpp/**"]
   workflow_dispatch:
     inputs:
       release_tag:
@@ -28,20 +29,39 @@ on:
         type: string
 
 env:
-  YUE2CPP_REPO: ServeurpersoCom/yue2.cpp
   # Turing (PTX, JIT at first run) through Blackwell consumer (sm_120, CUDA 12.8); set explicitly
   # because ggml's own default list asked nvcc 12.8 for compute_121a, which it does not know
   CUDA_ARCHS: "75-virtual;80-real;86-real;89-real;90-real;120-real"
-  YUE2CPP_REF: e8b39f70be19f201122d550915810212f2e8fc03  # full SHA: actions/checkout treats a short one as a branch name
-  YUE2CPP_SHORT: e8b39f7
   VULKAN_SDK_VERSION: 1.4.309.0
 
 permissions:
   contents: write
 
 jobs:
+  pin:
+    runs-on: ubuntu-latest
+    outputs:
+      repo: ${{ steps.pin.outputs.repo }}
+      ref: ${{ steps.pin.outputs.ref }}
+      short: ${{ steps.pin.outputs.short }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pin
+        run: |
+          . engine/yue2cpp/PIN
+          {
+            echo "repo=$YUE2CPP_REPO"
+            echo "ref=$YUE2CPP_REF"
+            echo "short=${YUE2CPP_REF:0:7}-$YUE2CPP_PATCHES"
+          } >> "$GITHUB_OUTPUT"
+
   linux:
     name: linux-x64 (CUDA + Vulkan + CPU)
+    needs: pin
+    env:
+      YUE2CPP_REPO: ${{ needs.pin.outputs.repo }}
+      YUE2CPP_REF: ${{ needs.pin.outputs.ref }}
+      YUE2CPP_SHORT: ${{ needs.pin.outputs.short }}
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -49,6 +69,12 @@ jobs:
           repository: ${{ env.YUE2CPP_REPO }}
           ref: ${{ env.YUE2CPP_REF }}
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          path: groove
+      - name: Apply GROOVE's patches
+        shell: bash
+        run: groove/engine/yue2cpp/apply.sh .
       - name: Build tools
         run: |
           sudo apt-get update -qq
@@ -72,6 +98,7 @@ jobs:
             -DGGML_CPU_ALL_VARIANTS=ON -DGGML_CUDA=ON -DGGML_VULKAN=ON -DGGML_BACKEND_DL=ON \
             -DGGML_BLAS=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}"
           cmake --build build --config Release -j "$(nproc)"
+          build/test-ode
       - name: Licenses of what the binaries contain
         shell: bash
         run: |
@@ -120,6 +147,7 @@ jobs:
           (cd dist && sha256sum * | grep -v '^.*  LICENSE' ) || true
           sha256sum "yue2cpp-${YUE2CPP_SHORT}-linux-x64.tar.gz"
           out=$(dist/yue-synth 2>&1 || true); echo "$out" | head -5; echo "$out" | grep -q Usage
+          echo "$out" | grep -qF "yue2.cpp ${YUE2CPP_SHORT} "; echo "$out" | grep -q -- --solver
           out=$(dist/quantize 2>&1 || true); echo "$out" | head -3; echo "$out" | grep -qi usage
       - uses: actions/upload-artifact@v4
         with:
@@ -136,6 +164,11 @@ jobs:
 
   macos:
     name: macos-arm64 (Metal)
+    needs: pin
+    env:
+      YUE2CPP_REPO: ${{ needs.pin.outputs.repo }}
+      YUE2CPP_REF: ${{ needs.pin.outputs.ref }}
+      YUE2CPP_SHORT: ${{ needs.pin.outputs.short }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -143,6 +176,12 @@ jobs:
           repository: ${{ env.YUE2CPP_REPO }}
           ref: ${{ env.YUE2CPP_REF }}
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          path: groove
+      - name: Apply GROOVE's patches
+        shell: bash
+        run: groove/engine/yue2cpp/apply.sh .
       - uses: hendrikmuhs/ccache-action@v1.2
         with:
           create-symlink: true
@@ -151,6 +190,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_BLAS=ON
           cmake --build build --config Release -j "$(sysctl -n hw.ncpu)"
+          build/test-ode
       - name: Licenses of what the binaries contain
         shell: bash
         run: |
@@ -181,6 +221,7 @@ jobs:
           ls -la dist
           shasum -a 256 "yue2cpp-${YUE2CPP_SHORT}-macos-arm64-metal.tar.gz"
           out=$(dist/yue-synth 2>&1 || true); echo "$out" | head -5; echo "$out" | grep -q Usage
+          echo "$out" | grep -qF "yue2.cpp ${YUE2CPP_SHORT} "; echo "$out" | grep -q -- --solver
           out=$(dist/quantize 2>&1 || true); echo "$out" | head -3; echo "$out" | grep -qi usage
       - uses: actions/upload-artifact@v4
         with:
@@ -197,15 +238,28 @@ jobs:
 
   windows:
     name: windows-x64 (CUDA + Vulkan + CPU)
+    needs: pin
+    env:
+      YUE2CPP_REPO: ${{ needs.pin.outputs.repo }}
+      YUE2CPP_REF: ${{ needs.pin.outputs.ref }}
+      YUE2CPP_SHORT: ${{ needs.pin.outputs.short }}
     # windows-latest carries Visual Studio 2026 (MSVC 19.5x), which nvcc 12.8 refuses as a host
     # compiler ("only 2017 to 2022 are supported"); the 2022 image has the MSVC nvcc accepts
     runs-on: windows-2022
     steps:
+      - name: Keep line endings as committed  # the patches are LF, and so must the tree be
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.YUE2CPP_REPO }}
           ref: ${{ env.YUE2CPP_REF }}
           submodules: recursive
+      - uses: actions/checkout@v4
+        with:
+          path: groove
+      - name: Apply GROOVE's patches
+        shell: bash
+        run: groove/engine/yue2cpp/apply.sh .
       - uses: Jimver/cuda-toolkit@v0.2.30
         with:
           cuda: "12.8.1"
@@ -235,6 +289,10 @@ jobs:
             -DCMAKE_CUDA_ARCHITECTURES="$env:CUDA_ARCHS" `
             -DCMAKE_PREFIX_PATH="$PWD/spirv-headers/install"
           cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $test = Get-ChildItem -Recurse build -Include test-ode.exe | Select-Object -First 1
+          & $test.FullName
+          if ($LASTEXITCODE -ne 0) { throw "test-ode failed" }
       - name: Licenses of what the binaries contain
         shell: bash
         run: |
@@ -278,6 +336,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $out = (& dist\yue-synth.exe 2>&1 | Out-String); $out.Substring(0, [Math]::Min(400, $out.Length))
           if ($out -notmatch "Usage") { throw "yue-synth did not print its usage" }
+          if (-not $out.Contains("yue2.cpp $env:YUE2CPP_SHORT ")) { throw "yue-synth reports another version" }
+          if (-not $out.Contains("--solver")) { throw "yue-synth has no --solver" }
           $out = (& dist\quantize.exe 2>&1 | Out-String)
           if ($out -notmatch "(?i)usage") { throw "quantize did not print its usage" }
           exit 0

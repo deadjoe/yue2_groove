@@ -1,0 +1,17 @@
+diff --git a/tools/version.cmake b/tools/version.cmake
+index 5d252b6..0a50843 100644
+--- a/tools/version.cmake
++++ b/tools/version.cmake
+@@ -14,6 +14,12 @@ if(NOT GIT_RESULT EQUAL 0)
+     set(GIT_HASH "unknown")
+ endif()
+ 
++# A build of a patched tree says so: the PATCHES file holds the suffix
++if(EXISTS "${SRC_DIR}/PATCHES")
++    file(STRINGS "${SRC_DIR}/PATCHES" PATCH_SET LIMIT_COUNT 1)
++    string(APPEND GIT_HASH "-${PATCH_SET}")
++endif()
++
+ execute_process(
+     COMMAND git show -s --format=%cs HEAD
+     WORKING_DIRECTORY "${SRC_DIR}"

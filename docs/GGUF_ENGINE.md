@@ -46,6 +46,56 @@ cot full), generated end to end through the app:
 | RTX 2070 8 GB, Windows, CUDA | 96.7 tok/s | 194 s | **351 s** for 291 s of audio (context capped, §3) | — (does not fit) |
 | M1 Max 64 GB, Metal | 69.8 tok/s | 613 s | **785 s** for 265 s of audio | M4 Pro: 11 tok/s, 793 s, 1 231 s |
 
+The table above was measured with the midpoint solver, before the next section.
+
+### The abm3 solver
+
+The acoustic stage solves a differential equation by evaluating the network at a series of times.
+The protocol's midpoint solver evaluates it twice per step, 64 times at 32 steps. This engine uses
+**abm3** instead, GROOVE's patch to yue2.cpp ([engine/yue2cpp](../engine/yue2cpp/README.md)): a
+third-order Adams-Bashforth predictor with an Adams-Moulton corrector that reuses earlier
+evaluations, on a grid denser at both ends. It needs 24.
+
+Distance of the latents from a near-exact solution (latent Δ / std, same score, tokens and noise;
+the reference is midpoint at 128 steps for the first row and a multistep solution of 64 or 128
+evaluations, itself 0.08 % from midpoint-128 on that first song, for the others):
+
+| Song | midpoint, 64 evaluations | abm3, 24 evaluations |
+|---|---|---|
+| Latin pop, 2:17 | 0.58 % | 0.48 % |
+| Chinese R&B, 2:47 | 2.16 % | 0.62 % |
+| Chiptune, 2:44 | 1.55 % | 0.35 % |
+| Violin, 4:14 | 1.36 % | 0.80 % |
+| Song of 4:42 | 1.56 % | 1.34 % |
+| Jazz, 2:21 | 4.20 % | 4.34 % |
+
+For scale, Q8_0 quantization alone moves the latents by 2.30 %. The grid was tuned on the Latin pop
+and the jazz song only. The error sits in a few fractions of a second per song, and at single frames
+abm3 can be further off than midpoint (violin and the 4:42 song). Listening to the jazz and the 4:42
+song in both versions found nothing wrong with either.
+
+The same 4:42 request and seed, start to finish on the M1 Max:
+
+| yue2.cpp | Score | Semantic | NAR | VAE | End to end | Peak memory |
+|---|---|---|---|---|---|---|
+| e8b39f7, midpoint | 30 s | 103 s | 612 s | 28 s | **776 s** | 8.1 GB |
+| dda3571-g1, abm3 | 27 s | 92 s | 220 s | 7 s | **348 s** | 8.1 GB |
+
+- ODE STEPS keeps its meaning, the accuracy of that many midpoint steps: abm3 runs three evaluations
+  for every four steps, and never fewer than 12. On the Latin pop song 12, 18, 24, 36 and 48
+  evaluations are 2.18, 0.70, 0.48, 0.17 and 0.08 % off.
+- `midpoint` is the fallback: for an installed engine without abm3, and, inside the engine, for a
+  render that ends in unusable values. `YUE2_GROOVE_GGUF_SOLVER=midpoint` forces it. `config.json`
+  records `ode_method`, `ode_evaluations` and, after a fallback, `ode_fallback_from`.
+- The PyTorch engine keeps upstream's midpoint. abm3 on Vulkan has not been run.
+
+On the RTX 2070 8 GB (Windows, CUDA, the 12 288 context cap), dda3571-g1 with abm3 made a song of
+267 s in **180 s**: score 27 s, semantic 75 s, NAR 68 s, VAE 3 s. The earlier engine took 351 s for
+291 s of audio, 194 s of it in the NAR. Per second of audio the NAR is about 2.6 times faster and the
+whole song 1.8 times. The peak was 6 114 MiB for the whole card, as before (6 156 MiB). Cancelling
+during the render works. The first song with each engine build spent about a minute more in its
+first stage.
+
 Memory: on the A4000, `nvidia-smi` sampled every second put the full-length CFG 1.5 song at a
 **peak of 8 239 MiB** at the full 24 576 context — 2.3 GiB under the PyTorch reference's
 10.5–10.8 GiB (LINUX_CUDA §3), so a 12 GB card keeps ~3.8 GB for the desktop. On the RTX 2070 the
@@ -67,7 +117,8 @@ one line in the log and STATUS saying the engine would fit better; nothing else 
 
    or unpack the asset yourself and point `YUE2_GROOVE_YUE2CPP` at the directory. The archives carry
    the CUDA runtime, so an NVIDIA driver is enough; macOS needs nothing else. (A build from source is
-   `cmake -S . -B build && cmake --build build` in a yue2.cpp checkout at the pinned commit.)
+   `cmake -S . -B build && cmake --build build` in a yue2.cpp checkout at the pinned commit, after
+   `engine/yue2cpp/apply.sh <checkout>`.)
 2. **`gguf` package** — `uv pip install --python .venv/bin/python -e ".[gguf]"` — the writer the
    converter uses. Skip it if you place ready-made GGUF files in `YUE2_GROOVE_GGUF`.
 3. **GGUF files** — prepared automatically on the first GGUF generation (under a minute, no
@@ -151,11 +202,13 @@ the exact ids were asked for and cannot be obtained, the run fails rather than r
 - **Not the same song.** Even the BF16 GGUF differs from PyTorch at the ε level, and any ε forks the
   sampled token stream within a few dozen draws ([CROSS_PLATFORM.md](CROSS_PLATFORM.md)). The same
   seed reproduces on one machine with one engine — two GGUF runs here were byte-identical — but not
-  across engines. Seeded A/B comparisons stay within one engine.
+  across engines, nor always across yue2.cpp versions: from e8b39f7 to dda3571 a 2:17 song came out
+  token for token the same on the M1 Max, and a 4:42 one took another path from 3:22 on, because
+  the guided decode rounds differently by about 0.001 in the logits. Seeded A/B comparisons stay within one engine.
 - **Not validated end to end on a 12 GB card.** 16 GB and 8 GB are measured (§1); 12 GB sits between
   them with the A4000's 8.2 GB peak at the full context. Reports from real 12 GB cards are welcome.
 - **Not upstream.** yue2.cpp is a young, single-maintainer project on a patched GGML fork. It is pinned
-  by commit, run behind the same process boundary as SheetSage2 (JSON in, files out, nothing imported),
+  by commit, carries two small patches of ours ([engine/yue2cpp](../engine/yue2cpp/README.md)), run behind the same process boundary as SheetSage2 (JSON in, files out, nothing imported),
   and can be removed without touching the reference path.
 - **The AR stage's quality distribution is unmeasured.** The rendering test above is exact; whether
   the quantized sampler writes songs of the same quality is a distributional question only a blind

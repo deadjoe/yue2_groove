@@ -57,9 +57,10 @@ import numpy as np
 
 from . import config
 
-# The yue2.cpp revision this engine is written against (request JSON fields, CLI flags,
-# log lines parsed below).  The CI workflow builds exactly this commit; bump both together.
-YUE2CPP_PIN = "e8b39f7"
+# The yue2.cpp build this engine is written against (request JSON fields, CLI flags, log lines
+# parsed below): an upstream commit and the set of GROOVE's patches on it.  The CI workflow
+# builds what engine/yue2cpp/PIN names; bump both together.
+YUE2CPP_PIN = "dda3571-g1"
 YUE2CPP_REPO = "https://github.com/ServeurpersoCom/yue2.cpp"
 
 QUANTS = ("Q8_0", "Q6_K", "Q5_K_M", "BF16")
@@ -76,7 +77,7 @@ INSTALL_HINT = (
     "yue2.cpp binaries not found. Download the yue2cpp-<platform> asset of this release "
     "(github.com/deadjoe/yue2_groove/releases) into <repo>/bin/yue2cpp, or set "
     "YUE2_GROOVE_YUE2CPP to a directory holding yue-synth / yue-plan / neural-codec / "
-    f"quantize (built from {YUE2CPP_REPO} at {YUE2CPP_PIN})."
+    f"quantize (built from {YUE2CPP_REPO} with engine/yue2cpp, {YUE2CPP_PIN})."
 )
 
 StageProgress = Callable[[str, int, int], None]
@@ -124,12 +125,8 @@ def available() -> bool:
 _VERSION_LINE = re.compile(r"yue2\.cpp (\S+) \((\d{4}-\d\d-\d\d)\)")
 
 
-def engine_version(path: Path | None = None) -> str:
-    """What the installed ``yue-synth`` says it is (``e8b39f7 (2026-09-18)``), or ``""``.
-
-    The binaries print their commit on the usage banner; the run records this next to the
-    pin the app was written against, so an archive never claims a version it did not run.
-    """
+def _banner(path: Path | None = None) -> str:
+    """What ``yue-synth`` prints without arguments: its version and its flags, or ``""``."""
     try:
         out = subprocess.run(
             [str(path or binary("yue-synth"))],
@@ -140,8 +137,53 @@ def engine_version(path: Path | None = None) -> str:
         )
     except Exception:  # noqa: BLE001 — unrunnable binary: the generate path reports it properly
         return ""
-    m = _VERSION_LINE.search((out.stdout or "") + (out.stderr or ""))
+    return (out.stdout or "") + (out.stderr or "")
+
+
+def engine_version(path: Path | None = None) -> str:
+    """What the installed ``yue-synth`` says it is (``dda3571-g1 (2026-12-16)``), or ``""``.
+
+    The binaries print their commit on the usage banner; the run records this next to the
+    pin the app was written against, so an archive never claims a version it did not run.
+    """
+    m = _VERSION_LINE.search(_banner(path))
     return f"{m.group(1)} ({m.group(2)})" if m else ""
+
+
+SOLVERS = ("abm3", "midpoint")
+
+
+def solver(path: Path | None = None) -> str:
+    """The flow-matching solver to ask the installed engine for.
+
+    ``abm3`` (GROOVE's patch, engine/yue2cpp) where the binary has it, else ``midpoint``, the
+    only one of an unpatched or older build.  ``YUE2_GROOVE_GGUF_SOLVER`` forces either.
+    """
+    has_abm3 = "--solver" in _banner(path)
+    wanted = (os.environ.get("YUE2_GROOVE_GGUF_SOLVER") or "").strip().lower()
+    if wanted and wanted not in SOLVERS:
+        raise RuntimeError(f"YUE2_GROOVE_GGUF_SOLVER={wanted!r}: use one of {', '.join(SOLVERS)}")
+    if wanted == "abm3" and not has_abm3:
+        raise RuntimeError(
+            "YUE2_GROOVE_GGUF_SOLVER=abm3, but the installed yue2.cpp has no such solver; "
+            "run `python -m yue2_groove.gguf_engine install`"
+        )
+    return wanted or ("abm3" if has_abm3 else "midpoint")
+
+
+ABM3_MIN_STEPS = 12  # fewer lose accuracy faster than they save time
+
+
+def solver_steps(name: str, ode_steps: int) -> int:
+    """The engine's ``steps`` for an ODE STEPS setting, which counts midpoint steps.
+
+    A midpoint step evaluates the network twice, an abm3 step once.  Three abm3 steps stand for
+    four midpoint ones: 24 evaluations at the default 32, where midpoint spends 64, at the same
+    or a smaller distance from the exact solution (docs/GGUF_ENGINE.md §1).
+    """
+    if name == "midpoint":
+        return int(ode_steps)
+    return max(ABM3_MIN_STEPS, round(int(ode_steps) * 3 / 4))
 
 
 def exact_ids_wanted() -> bool:
@@ -636,7 +678,15 @@ _SEMANTIC_DEFAULTS = SimpleNamespace(  # the checkpoint preset; only a placehold
 )
 
 
-def build_request(request, *, abc_sampling, semantic_sampling, steps: int, semantic_tokens=None):
+def build_request(
+    request,
+    *,
+    abc_sampling,
+    semantic_sampling,
+    steps: int,
+    solver: str = "midpoint",
+    semantic_tokens=None,
+):
     """yue2.cpp's request JSON from the app's ``SongRequest`` and two ``Sampling`` values.
 
     Field for field the same protocol: ``cot`` / ``abc`` / ``cfg_scale`` (``-1`` = protocol
@@ -655,6 +705,7 @@ def build_request(request, *, abc_sampling, semantic_sampling, steps: int, seman
         "lm_seed": int(request.seed),
         "seed": int(request.seed),
         "steps": int(steps),
+        "solver": solver,
         "cfg_scale": -1.0 if request.cfg_scale is None else float(request.cfg_scale),
         "output_format": "wav32",
         "abc_sampling": _sampling_dict(abc_sampling),
@@ -676,6 +727,7 @@ _AR_DONE = re.compile(
     r"^\[AR\] (Score|Semantic): (\d+) tokens over \d+ songs, (\d+) steps, ([\d.]+) s \(([\d.]+) ms/step\)$"
 )
 _NAR_STEP = re.compile(r"^\[NAR\] Step (\d+)/(\d+), (\d+) ms$")
+_NAR_FALLBACK = re.compile(r"^\[NAR\] Fallback: .* midpoint in (\d+) steps$")
 _VAE_DONE = re.compile(r"^\[VAE\] Tiled decode done: .* (\d+) ms$")
 _VAE_ONE = re.compile(r"^\[VAE\] Decoded: .* (\d+) ms$")  # a song of one tile decodes untiled
 _PIPE_DONE = re.compile(r"^\[Pipeline\] Done: .* in ([\d.]+) s")
@@ -692,6 +744,7 @@ class ChildLog:
     timing: dict = field(default_factory=dict)
     truncated: dict = field(default_factory=lambda: {"abc": False, "semantic": False})
     tokens: dict = field(default_factory=lambda: {"abc": 0, "semantic": 0})
+    nar_fallback: int = 0  # midpoint steps, when abm3 gave no usable result
     fatal: str = ""
     lines: list[str] = field(default_factory=list)
 
@@ -744,6 +797,10 @@ def parse_line(
         log.timing["nar_seconds"] = log.timing.get("nar_seconds", 0.0) + ms / 1000
         if on_progress is not None:
             on_progress("nar", done, total)
+        return
+    m = _NAR_FALLBACK.match(line)
+    if m:
+        log.nar_fallback = int(m.group(1))
         return
     m = _VAE_DONE.match(line) or _VAE_ONE.match(line)
     if m:
@@ -902,7 +959,8 @@ class GgufPipeline:
     model_dir: Path
     vae_dir: Path
     quant: str
-    ode_steps: int = 32
+    ode_steps: int = 32  # the setting, in midpoint steps; solver_steps() is what the engine runs
+    solver: str = "midpoint"
     vae_core_frames: int | None = None
     max_seq: int | None = None
     max_seq_reason: str = ""
@@ -971,6 +1029,7 @@ class GgufPipeline:
             vae_dir=Path(vae_dir),
             quant=quant_label,
             ode_steps=int(ode_steps),
+            solver=solver(synth),
             vae_core_frames=vae_core_frames,
             max_seq=cap,
             max_seq_reason=reason,
@@ -987,6 +1046,10 @@ class GgufPipeline:
     @property
     def dtype_label(self) -> str:
         return f"{self.quant.lower()} (gguf)"
+
+    @property
+    def engine_steps(self) -> int:
+        return solver_steps(self.solver, self.ode_steps)
 
     def _common_flags(self) -> list[str]:
         flags = []
@@ -1008,7 +1071,9 @@ class GgufPipeline:
                 "abc": _sampling_dict(abc_sampling),
                 "semantic": _sampling_dict(semantic_sampling),
                 "ode_steps": self.ode_steps,
-                "ode_method": "midpoint",
+                "ode_method": self.solver,
+                # what the acoustic stage costs: midpoint evaluates the network twice a step
+                "ode_evaluations": self.engine_steps * (2 if self.solver == "midpoint" else 1),
                 "context": CONTEXT,
                 "version": "yue2-native-v1",
             },
@@ -1089,7 +1154,8 @@ class GgufPipeline:
             request,
             abc_sampling=abc_sampling,
             semantic_sampling=semantic_sampling,
-            steps=self.ode_steps,
+            steps=self.engine_steps,
+            solver=self.solver,
         )
         started = time.perf_counter()
         with self._workdir() as work:
@@ -1167,6 +1233,12 @@ class GgufPipeline:
             "engine_seconds": log.timing.get("e2e_seconds"),
         }
         cfg = self.config_dict(request, abc_sampling, semantic_sampling)
+        if log.nar_fallback:  # the engine started over with the reference solver: record that
+            cfg["generation"].update(
+                ode_method="midpoint",
+                ode_evaluations=2 * log.nar_fallback,
+                ode_fallback_from=self.solver,
+            )
         identity = adapter.identity(
             {"request": request.to_dict(), "config": cfg, "weights": self.weights}
         )
@@ -1205,7 +1277,8 @@ class GgufPipeline:
             request,
             abc_sampling=abc_sampling,
             semantic_sampling=_SEMANTIC_DEFAULTS,  # yue-plan never reaches the semantic stage
-            steps=self.ode_steps,
+            steps=self.engine_steps,
+            solver=self.solver,
         )
         with self._workdir() as work:
             (work / "request.json").write_text(

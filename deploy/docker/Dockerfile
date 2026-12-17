@@ -62,8 +62,8 @@ RUN uv python install 3.11 \
 #    any release listing that asset (the name carries the pin, so they are all the same
 #    bytes); image.yml resolves it, the default here is for local builds. Step 4 checks that
 #    the pin matches the code.
-ARG YUE2CPP_PIN=e8b39f7
-ARG YUE2CPP_RELEASE=v1.0.1
+ARG YUE2CPP_PIN=dda3571-g1
+ARG YUE2CPP_RELEASE=v1.0.21
 RUN mkdir -p bin/yue2cpp \
  && curl -fsSL "https://github.com/deadjoe/yue2_groove/releases/download/${YUE2CPP_RELEASE}/yue2cpp-${YUE2CPP_PIN}-linux-x64.tar.gz" \
     | tar -xz -C bin/yue2cpp \
