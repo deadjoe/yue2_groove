@@ -31,6 +31,8 @@ exact = np.random.default_rng(0).standard_normal(frames * 64).astype(np.float32)
 error = {"abm3": 0.02, "midpoint": 0.02 if steps == 32 else 0.0}[solver]
 ending = ", 9000 ms (1.0 ms/step)"
 solved = "[NAR] Solved: T_lat=50, 1 variations, "
+planned = 3 if solver == "abm3" and fault in ("lost", "repeated") else 1
+print(f"[NAR] Song 0: 50 frames (2.0 s), prefix 9, {planned} chunk{'s' if planned > 1 else ''} of 50, 1 variation", file=sys.stderr)
 if solver == "abm3":
     if fault == "fallback":
         print("[NAR] Fallback: abm3 gave no usable result, solving with midpoint in 32 steps", file=sys.stderr)
@@ -38,7 +40,8 @@ if solver == "abm3":
         print(f"{solved}32 steps{ending}", file=sys.stderr)
     elif fault != "silent":
         done = 12 if fault == "steps" else steps
-        print(f"{solved}{done} steps of abm3{ending}", file=sys.stderr)
+        for _ in range({"lost": 1, "repeated": 4}.get(fault, 1)):
+            print(f"{solved}{done} steps of abm3{ending}", file=sys.stderr)
     if fault == "far":
         error = 0.2
 else:
@@ -98,6 +101,8 @@ def test_a_sound_solver_passes(check, capsys):
         ("ignored", "asked for ('abm3', 24)"),
         ("steps", "asked for ('abm3', 24)"),
         ("silent", "reports nothing"),
+        ("lost", "announced 3 chunks and reports 1 solved"),
+        ("repeated", "announced 3 chunks and reports 4 solved"),
         ("short", "64 latent values for 50 frames"),
         ("nan", "not finite"),
         ("crash", "exit 3"),
@@ -106,5 +111,5 @@ def test_a_sound_solver_passes(check, capsys):
 )
 def test_anything_else_fails(check, capsys, fault, says):
     assert check(fault) == 1
-    last = capsys.readouterr().out.splitlines()[-1]
-    assert last.startswith("FAIL ") and says in last
+    out = capsys.readouterr().out
+    assert says in out[out.index("\nFAIL ") :]

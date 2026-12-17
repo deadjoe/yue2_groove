@@ -13,7 +13,8 @@ glue broke, not that the model sounds different.
 
 The engine quietly solves a chunk again with midpoint when abm3 gives unusable values.  Here that
 is a failure: it would compare midpoint with itself.  So every render must report the solver and
-the evaluations it was asked for, for every chunk, and return finite latents of the full length.
+the evaluations it was asked for, once for each chunk it announced, and return finite latents of
+the full length.
 
   .venv/bin/python scripts/solver_check.py RUN_DIR [RUN_DIR ...]
 
@@ -50,6 +51,10 @@ def check_render(
     expected = (solver, steps * (2 if solver == "midpoint" else 1))
     if not log.nar_chunks or any(chunk != expected for chunk in log.nar_chunks):
         raise BadRender(f"asked for {expected}, the engine reports {log.nar_chunks or 'nothing'}")
+    if len(log.nar_chunks) != log.nar_planned:
+        raise BadRender(
+            f"the engine announced {log.nar_planned} chunks and reports {len(log.nar_chunks)} solved"
+        )
     if latent.size != frames * LATENT_DIM:
         raise BadRender(f"{latent.size} latent values for {frames} frames of {LATENT_DIM}")
     if not np.isfinite(latent).all():
