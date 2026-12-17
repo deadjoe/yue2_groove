@@ -87,7 +87,14 @@ The same 4:42 request and seed, start to finish on the M1 Max:
 - `midpoint` is the fallback: for an installed engine without abm3, and, inside the engine, for a
   render that ends in unusable values. `YUE2_GROOVE_GGUF_SOLVER=midpoint` forces it. `config.json`
   records `ode_method`, `ode_evaluations` and, after a fallback, `ode_fallback_from`.
-- abm3 on CUDA or Vulkan has not been timed yet. The PyTorch engine keeps upstream's midpoint.
+- The PyTorch engine keeps upstream's midpoint. abm3 on Vulkan has not been run.
+
+On the RTX 2070 8 GB (Windows, CUDA, the 12 288 context cap), dda3571-g1 with abm3 made a song of
+267 s in **180 s**: score 27 s, semantic 75 s, NAR 68 s, VAE 3 s. The earlier engine took 351 s for
+291 s of audio, 194 s of it in the NAR. Per second of audio the NAR is about 2.6 times faster and the
+whole song 1.8 times. The peak was 6 114 MiB for the whole card, as before (6 156 MiB). Cancelling
+during the render works. The first song with each engine build spent about a minute more in its
+first stage.
 
 Memory: on the A4000, `nvidia-smi` sampled every second put the full-length CFG 1.5 song at a
 **peak of 8 239 MiB** at the full 24 576 context — 2.3 GiB under the PyTorch reference's
