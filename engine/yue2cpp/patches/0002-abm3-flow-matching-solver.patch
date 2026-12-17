@@ -1,13 +1,16 @@
 diff --git a/src/nar-abm3.h b/src/nar-abm3.h
 new file mode 100644
-index 0000000..3d4217f
+index 0000000..42bd1dc
 --- /dev/null
 +++ b/src/nar-abm3.h
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,61 @@
 +// nar-abm3.h : the flow matching path solved with the multistep of ode.h
 +//
 +// Same contract as nar_solve, with steps counting network evaluations: the
 +// midpoint solver of nar.h spends two per step, this one spends one.
++//
++// Should the result be unusable, the same noise is solved again with
++// midpoint, four steps for three: slower, and the reference.
 +#pragma once
 +
 +#include "nar.h"
@@ -28,6 +31,7 @@ index 0000000..3d4217f
 +    int          done  = 0;
 +    Timer        solve_timer;
 +
++    const std::vector<float> noise(state, state + count);
 +    debug_dump_2d(dbg, "noise", state, T_lat, n->latent_dim);
 +    bool ok = ode_solve_abm3(state, count, steps, [&](const float * x, double t, float * v) {
 +        if (cancelled && cancelled(cancel_data)) {
@@ -48,6 +52,13 @@ index 0000000..3d4217f
 +    if (!ok) {
 +        return false;
 +    }
++    if (!ode_sane(state, count)) {
++        const int midpoint_steps = (steps * 4 + 2) / 3;
++        fprintf(stderr, "[NAR] Fallback: abm3 gave no usable result, solving with midpoint in %d steps\n",
++                midpoint_steps);
++        std::copy(noise.begin(), noise.end(), state);
++        return nar_solve(n, kv, state, T_lat, M, ar_len, kv_set, midpoint_steps, dbg, cancelled, cancel_data);
++    }
 +    debug_dump_2d(dbg, "nar_x0", state, T_lat, n->latent_dim);
 +
 +    fprintf(stderr, "[NAR] Solved: T_lat=%d, %d variations, %d steps of abm3, %.0f ms (%.1f ms/step)\n", T_lat, M, steps,
@@ -56,10 +67,10 @@ index 0000000..3d4217f
 +}
 diff --git a/src/ode.h b/src/ode.h
 new file mode 100644
-index 0000000..3d8a226
+index 0000000..53d2e4b
 --- /dev/null
 +++ b/src/ode.h
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,137 @@
 +// ode.h : multistep predictor corrector for the flow matching ODE
 +//
 +// Integrates dx/dt = v(x, t) from t = 1 down to 0 with a third order
@@ -112,6 +123,17 @@ index 0000000..3d8a226
 +        }
 +    }
 +    return w;
++}
++
++// Whether a solution is usable: finite, and of a size latents can have. They
++// stay within ten, a solve that diverged does not.
++static bool ode_sane(const float * x, size_t count) {
++    for (size_t i = 0; i < count; i++) {
++        if (!(std::fabs(x[i]) < 100.0f)) {  // false for NaN too
++            return false;
++        }
++    }
++    return true;
 +}
 +
 +// x [count] holds the state at t = 1 on entry and at t = 0 on exit.
@@ -285,10 +307,10 @@ index 3139311..679f4cf 100644
 +target_include_directories(test-ode PRIVATE ${CMAKE_SOURCE_DIR}/src)
 diff --git a/tests/test-ode.cpp b/tests/test-ode.cpp
 new file mode 100644
-index 0000000..824316a
+index 0000000..9fb3b5c
 --- /dev/null
 +++ b/tests/test-ode.cpp
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,97 @@
 +// test-ode.cpp: the abm3 solver against fields with a known solution
 +//
 +// Pure CPU, no model, no arguments. Exits non zero on the first failure.
@@ -367,6 +389,13 @@ index 0000000..824316a
 +        });
 +        double e = std::fabs((double) x[0] - 0.75) + std::fabs((double) x[1] - 1.0);
 +        check(e < 1e-5, "a constant field is crossed exactly", e);
++    }
++
++    float usable[3] = { 0.0f, -40.0f, 12.0f };
++    check(ode_sane(usable, 3), "an ordinary result is usable", 1);
++    for (float broken : { NAN, INFINITY, 1e6f }) {
++        usable[1] = broken;
++        check(!ode_sane(usable, 3), "a diverged result is not", (double) broken);
 +    }
 +
 +    float one     = 1.0f;

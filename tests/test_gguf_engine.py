@@ -925,6 +925,21 @@ def test_ode_steps_setting_maps_to_the_solver():
     assert [gguf_engine.solver_steps("abm3", n) for n in (4, 16, 32, 64)] == [12, 12, 24, 48]
 
 
+def test_a_fallback_inside_the_engine_is_recorded(tmp_path, monkeypatch, model_dir):
+    """The engine re-renders with midpoint when abm3 diverges; the run must say so."""
+    line = "[NAR] Fallback: abm3 gave no usable result, solving with midpoint in 32 steps"
+    stub = SYNTH_STUB.replace('"[NAR] Step 32/32', f'"{line}",\n                 "[NAR] Step 32/32')
+    assert line in stub
+    patch_binaries(monkeypatch, {"yue-synth": write_stub(tmp_path, "yue-synth", stub)})
+    pipe = make_pipe(tmp_path, model_dir)
+    pipe.solver = "abm3"
+    request = adapter.song_request(style="pop", lyrics="la", cot="full", seed=3)
+    song = adapter.generate(pipe, request, abc_sampling=sampling(), semantic_sampling=sampling())
+    generation = song.config["generation"]
+    assert generation["ode_method"] == "midpoint" and generation["ode_evaluations"] == 64
+    assert generation["ode_fallback_from"] == "abm3"
+
+
 def test_abm3_reaches_the_engine_and_the_record(tmp_path, monkeypatch, model_dir):
     patch_binaries(monkeypatch, {"yue-synth": write_stub(tmp_path, "yue-synth", SYNTH_STUB)})
     sent = []

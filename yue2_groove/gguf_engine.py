@@ -727,6 +727,7 @@ _AR_DONE = re.compile(
     r"^\[AR\] (Score|Semantic): (\d+) tokens over \d+ songs, (\d+) steps, ([\d.]+) s \(([\d.]+) ms/step\)$"
 )
 _NAR_STEP = re.compile(r"^\[NAR\] Step (\d+)/(\d+), (\d+) ms$")
+_NAR_FALLBACK = re.compile(r"^\[NAR\] Fallback: .* midpoint in (\d+) steps$")
 _VAE_DONE = re.compile(r"^\[VAE\] Tiled decode done: .* (\d+) ms$")
 _VAE_ONE = re.compile(r"^\[VAE\] Decoded: .* (\d+) ms$")  # a song of one tile decodes untiled
 _PIPE_DONE = re.compile(r"^\[Pipeline\] Done: .* in ([\d.]+) s")
@@ -743,6 +744,7 @@ class ChildLog:
     timing: dict = field(default_factory=dict)
     truncated: dict = field(default_factory=lambda: {"abc": False, "semantic": False})
     tokens: dict = field(default_factory=lambda: {"abc": 0, "semantic": 0})
+    nar_fallback: int = 0  # midpoint steps, when abm3 gave no usable result
     fatal: str = ""
     lines: list[str] = field(default_factory=list)
 
@@ -795,6 +797,10 @@ def parse_line(
         log.timing["nar_seconds"] = log.timing.get("nar_seconds", 0.0) + ms / 1000
         if on_progress is not None:
             on_progress("nar", done, total)
+        return
+    m = _NAR_FALLBACK.match(line)
+    if m:
+        log.nar_fallback = int(m.group(1))
         return
     m = _VAE_DONE.match(line) or _VAE_ONE.match(line)
     if m:
@@ -1227,6 +1233,12 @@ class GgufPipeline:
             "engine_seconds": log.timing.get("e2e_seconds"),
         }
         cfg = self.config_dict(request, abc_sampling, semantic_sampling)
+        if log.nar_fallback:  # the engine started over with the reference solver: record that
+            cfg["generation"].update(
+                ode_method="midpoint",
+                ode_evaluations=2 * log.nar_fallback,
+                ode_fallback_from=self.solver,
+            )
         identity = adapter.identity(
             {"request": request.to_dict(), "config": cfg, "weights": self.weights}
         )

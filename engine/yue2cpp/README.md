@@ -30,13 +30,19 @@ How it stays out of upstream's way:
 - The method is in two new files, `src/ode.h` (the mathematics, no GGML) and `src/nar-abm3.h` (the
   glue). Upstream's own solver is not edited.
 - Existing files only gain the request field, the flag and one branch at the call.
-- `midpoint` remains the default. Without the new field the engine behaves as upstream's, byte for
-  byte.
+- A request that names no solver gets `midpoint`, so without the new field the engine behaves as
+  upstream's, byte for byte.
 - `tests/test-ode.cpp` checks the method on equations with known answers. It needs no model and runs
   in every build on every platform.
 
-GROOVE asks for `abm3` only when the installed binary lists `--solver` in its usage text. With an
-older or unpatched build it uses `midpoint`.
+GROOVE always asks for `abm3`. `midpoint` is the fallback, in two cases:
+
+- The installed binary does not list `--solver` in its usage text: an older or an unpatched build.
+- `abm3` ends in values latents cannot have (not finite, or far too large). The engine then solves the
+  same noise again with `midpoint`, without composing the song again, and the run's `config.json`
+  records it (`ode_method`, `ode_fallback_from`).
+
+`YUE2_GROOVE_GGUF_SOLVER=midpoint` forces the old solver.
 
 The patches are offered under yue2.cpp's own license (MIT).
 
