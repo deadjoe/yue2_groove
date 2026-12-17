@@ -29,8 +29,9 @@ the instrumental style rule) for its checks.
 This product includes software from yue2.cpp (https://github.com/ServeurpersoCom/yue2.cpp),
 Copyright (c) 2023-2026 The yue2.cpp authors, MIT License:
   - yue2_groove/vendor/yue2cpp_convert.py   (byte-identical copy of convert.py at commit e8b39f7)
-The yue2.cpp binaries the optional GGUF engine runs are built from that commit by
-.github/workflows/yue2cpp.yml and distributed as release assets with the licenses of yue2.cpp
+The yue2.cpp binaries the optional GGUF engine runs are built by .github/workflows/yue2cpp.yml
+from the commit engine/yue2cpp/PIN names, with the patches in engine/yue2cpp/patches/ (offered
+under yue2.cpp's MIT License), and distributed as release assets with the licenses of yue2.cpp
 and the code it builds in (ggml, yyjson, llamafile's sgemm) inside; the same texts are in
 yue2_groove/vendor/yue2cpp_licenses/, for installs made from earlier assets. The Linux and Windows
 assets also carry NVIDIA CUDA runtime libraries, under the NVIDIA CUDA Toolkit EULA

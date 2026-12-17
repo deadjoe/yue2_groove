@@ -425,7 +425,8 @@ A second engine for the same model: YuE2 through [yue2.cpp](https://github.com/S
   on a PyTorch build without FlashAttention. The GGUF engine has 3.8 GB of weights, peaks at
   8.2 GB for a full-length song (measured on a 16 GB card; 6.1 GB on an 8 GB card with the
   automatic context cap), brings its own FlashAttention on every platform, and composes (the AR
-  stage) 2.5–6× faster; the rendering stage is not faster.
+  stage) 2.5–6× faster. It renders with a solver of its own that needs 24 network evaluations
+  instead of 64, at the same accuracy ([engine/yue2cpp](engine/yue2cpp/README.md)).
 - **What it costs.** It is **not the reference configuration**: the same seed gives a *different
   take*. The rendering itself is as close to the reference as the CUDA → Apple Silicon difference
   the project already accepts (24 dB SNR with the reference's own tokens and noise), and a blind
