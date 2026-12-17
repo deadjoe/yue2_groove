@@ -43,6 +43,8 @@ cards under 16 GB) is selected and located by:
 * ``YUE2_GROOVE_GGUF``          directory of the GGUF files (default ``<repo>/models/gguf``, or
                                 ``$YUE2_GROOVE_MODELS/gguf``); prepared there on first use
 * ``YUE2_GROOVE_GGUF_QUANT``    ``Q8_0`` (default) / ``Q6_K`` / ``Q5_K_M`` / ``BF16``
+* ``YUE2_GROOVE_GGUF_SOLVER``   ``abm3`` (default where the binaries have it) / ``midpoint``, the
+                                reference solver: 2.7 times the rendering time
 * ``YUE2_GROOVE_GGUF_MAX_SEQ``  KV-cache cap (``--max-seq``); cards of 8 GB or less get 12288 by
                                 default, the semantic budget is trimmed to fit
 * ``YUE2_GROOVE_GGUF_EXACT_IDS`` ``1`` records the score ids the engine sampled (from its debug

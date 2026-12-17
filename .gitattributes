@@ -1,0 +1,2 @@
+# applied with git on every platform: a CRLF checkout would break them
+engine/yue2cpp/** text eol=lf

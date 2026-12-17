@@ -95,6 +95,7 @@ def test_request_json_mirrors_the_song_request():
     assert payload["style"] == "pop" and payload["cot"] == "full" and payload["abc"] == ""
     assert payload["lm_seed"] == 7 and payload["seed"] == 7  # both stages from the one seed
     assert payload["cfg_scale"] == 1.5 and payload["steps"] == 32
+    assert payload["solver"] == "midpoint"
     assert payload["output_format"] == "wav32"  # raw float: the app clamps and writes FLAC
     assert payload["abc_sampling"]["max_tokens"] == 4096
     assert payload["semantic_sampling"]["max_tokens"] == 9000
@@ -888,6 +889,60 @@ def test_engine_version_is_read_from_the_usage_banner(tmp_path, monkeypatch):
     )
     assert gguf_engine.engine_version(stub) == "deadbee (2026-09-18)"
     assert gguf_engine.engine_version(tmp_path / "missing") == ""
+
+
+def test_pin_names_the_build_the_workflow_makes():
+    """engine/yue2cpp/PIN decides what is built, YUE2CPP_PIN what is downloaded and expected."""
+    folder = gguf_engine.repo_root() / "engine" / "yue2cpp"
+    pin = dict(line.split("=", 1) for line in (folder / "PIN").read_text().split())
+    assert len(pin["YUE2CPP_REF"]) == 40
+    assert f"{pin['YUE2CPP_REF'][:7]}-{pin['YUE2CPP_PATCHES']}" == gguf_engine.YUE2CPP_PIN
+    assert gguf_engine.YUE2CPP_REPO.endswith(pin["YUE2CPP_REPO"])
+    assert list((folder / "patches").glob("*.patch"))
+
+
+def test_solver_follows_what_the_installed_engine_has(monkeypatch):
+    monkeypatch.delenv("YUE2_GROOVE_GGUF_SOLVER", raising=False)
+    monkeypatch.setattr(gguf_engine, "_banner", lambda path=None: "Usage:\n  --solver <name>")
+    assert gguf_engine.solver() == "abm3"
+    monkeypatch.setenv("YUE2_GROOVE_GGUF_SOLVER", "midpoint")
+    assert gguf_engine.solver() == "midpoint"
+    monkeypatch.setenv("YUE2_GROOVE_GGUF_SOLVER", "heun")
+    with pytest.raises(RuntimeError, match="abm3, midpoint"):
+        gguf_engine.solver()
+
+    # an engine from before the patch, or a build of plain yue2.cpp
+    monkeypatch.setattr(gguf_engine, "_banner", lambda path=None: "Usage:\n  --steps <N>")
+    monkeypatch.delenv("YUE2_GROOVE_GGUF_SOLVER")
+    assert gguf_engine.solver() == "midpoint"
+    monkeypatch.setenv("YUE2_GROOVE_GGUF_SOLVER", "abm3")
+    with pytest.raises(RuntimeError, match="install"):
+        gguf_engine.solver()
+
+
+def test_ode_steps_setting_maps_to_the_solver():
+    assert [gguf_engine.solver_steps("midpoint", n) for n in (4, 32, 64)] == [4, 32, 64]
+    assert [gguf_engine.solver_steps("abm3", n) for n in (4, 16, 32, 64)] == [12, 12, 24, 48]
+
+
+def test_abm3_reaches_the_engine_and_the_record(tmp_path, monkeypatch, model_dir):
+    patch_binaries(monkeypatch, {"yue-synth": write_stub(tmp_path, "yue-synth", SYNTH_STUB)})
+    sent = []
+    build = gguf_engine.build_request
+    monkeypatch.setattr(
+        gguf_engine, "build_request", lambda *a, **kw: sent.append(build(*a, **kw)) or sent[-1]
+    )
+    request = adapter.song_request(style="pop", lyrics="la", cot="full", seed=3)
+    for name, steps, evaluations in (("abm3", 24, 24), ("midpoint", 32, 64)):
+        pipe = make_pipe(tmp_path, model_dir)
+        pipe.solver = name
+        song = adapter.generate(
+            pipe, request, abc_sampling=sampling(), semantic_sampling=sampling()
+        )
+        assert (sent[-1]["solver"], sent[-1]["steps"]) == (name, steps)
+        generation = song.config["generation"]
+        assert generation["ode_steps"] == 32 and generation["ode_method"] == name
+        assert generation["ode_evaluations"] == evaluations
 
 
 def test_exact_ids_come_from_the_engines_dump(tmp_path, monkeypatch, model_dir):

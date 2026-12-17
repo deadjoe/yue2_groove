@@ -145,7 +145,7 @@ TIPS = {
     "QUANTIZATION": "fp8 shrinks the AR weights on CUDA sm89+; none everywhere else.",
     "OFFLOAD AR WEIGHTS": "Move AR weights to CPU during synthesis to save VRAM (single request only).",
     "MEMORY BUDGET": "CUDA-only memory cap in GiB; also selects VAE chunking (≤12 GiB → 512 frames).",
-    "ODE STEPS": "Flow-matching steps for audio synthesis. More = higher quality but slower; 32 is the protocol default.",
+    "ODE STEPS": "Flow-matching steps for audio synthesis. More = higher quality but slower; 32 is the protocol default. The GGUF engine reaches the same accuracy with fewer network evaluations.",
     "VAE CORE FRAMES": "Chunk size for tiled VAE decode; auto = 512 at ≤12 GiB budget, otherwise 1024.",
     "WORKS": "Click a work to view and play it; tick the checkbox to select it for deletion. Both are independent.",
     "SORT": "Sort key: TIME = creation time, NAME = work name.",

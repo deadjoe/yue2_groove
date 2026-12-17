@@ -1,0 +1,402 @@
+diff --git a/src/nar-abm3.h b/src/nar-abm3.h
+new file mode 100644
+index 0000000..3d4217f
+--- /dev/null
++++ b/src/nar-abm3.h
+@@ -0,0 +1,50 @@
++// nar-abm3.h : the flow matching path solved with the multistep of ode.h
++//
++// Same contract as nar_solve, with steps counting network evaluations: the
++// midpoint solver of nar.h spends two per step, this one spends one.
++#pragma once
++
++#include "nar.h"
++#include "ode.h"
++
++static bool nar_solve_abm3(Yue2NAR *            n,
++                           const Qw3lmKvCache * kv,
++                           float *              state,
++                           int                  T_lat,
++                           int                  M,
++                           int                  ar_len,
++                           int                  kv_set,
++                           int                  steps,
++                           const DebugDumper *  dbg,
++                           bool (*cancelled)(void *) = nullptr,
++                           void * cancel_data        = nullptr) {
++    const size_t count = (size_t) n->latent_dim * T_lat * M;
++    int          done  = 0;
++    Timer        solve_timer;
++
++    debug_dump_2d(dbg, "noise", state, T_lat, n->latent_dim);
++    bool ok = ode_solve_abm3(state, count, steps, [&](const float * x, double t, float * v) {
++        if (cancelled && cancelled(cancel_data)) {
++            fprintf(stderr, "[NAR] Cancelled at step %d\n", done);
++            return false;
++        }
++        Timer step_timer;
++        if (!nar_velocity(n, kv, x, T_lat, M, ar_len, kv_set, nar_logit_clamped((float) t), v)) {
++            return false;
++        }
++        if (dbg->enabled && done == 0) {
++            nar_dump_named(n, dbg);
++        }
++        done++;
++        fprintf(stderr, "[NAR] Step %d/%d, %.0f ms\n", done, steps, step_timer.ms());
++        return true;
++    });
++    if (!ok) {
++        return false;
++    }
++    debug_dump_2d(dbg, "nar_x0", state, T_lat, n->latent_dim);
++
++    fprintf(stderr, "[NAR] Solved: T_lat=%d, %d variations, %d steps of abm3, %.0f ms (%.1f ms/step)\n", T_lat, M, steps,
++            solve_timer.ms(), solve_timer.ms() / steps);
++    return true;
++}
+diff --git a/src/ode.h b/src/ode.h
+new file mode 100644
+index 0000000..3d8a226
+--- /dev/null
++++ b/src/ode.h
+@@ -0,0 +1,126 @@
++// ode.h : multistep predictor corrector for the flow matching ODE
++//
++// Integrates dx/dt = v(x, t) from t = 1 down to 0 with a third order
++// Adams-Bashforth predictor and a third order Adams-Moulton corrector on a
++// non uniform grid. The corrector redoes the interval just crossed with the
++// velocity evaluated at its end, which the next prediction needs anyway, so
++// it costs no evaluation: every step past the midpoint start is a single one.
++//
++// Plain CPU code over a velocity callback: it knows nothing of the network.
++#pragma once
++
++#include <algorithm>
++#include <cmath>
++#include <cstddef>
++#include <vector>
++
++#define ODE_ABM3_ORDER           3
++#define ODE_ABM3_MIN_EVALUATIONS 2
++
++// The grid of n intervals, n + 1 times from 1 to 0: denser at both ends,
++// where the velocity field turns fastest
++static std::vector<double> ode_abm3_grid(int n) {
++    const double        pi = 3.14159265358979323846;
++    std::vector<double> t((size_t) n + 1);
++    for (int i = 0; i <= n; i++) {
++        double u      = (double) i / (double) n;
++        t[(size_t) i] = std::pow(0.5 * (1.0 - u) + 0.25 * (1.0 + std::cos(pi * u)), 0.85);
++    }
++    t.front() = 1.0;
++    t.back()  = 0.0;
++    return t;
++}
++
++// Weights of the velocities known at nodes for their mean over [b, a]: the
++// interpolating polynomial integrated by Gauss-Legendre, exact at this order
++static std::vector<double> ode_weights(const std::vector<double> & nodes, double a, double b) {
++    const double        point[3]  = { -std::sqrt(0.6), 0.0, std::sqrt(0.6) };
++    const double        weight[3] = { 5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0 };
++    std::vector<double> w(nodes.size(), 0.0);
++    for (size_t i = 0; i < nodes.size(); i++) {
++        for (int q = 0; q < 3; q++) {
++            double t = (a + b) / 2.0 + point[q] * (a - b) / 2.0;
++            double l = 1.0;
++            for (size_t j = 0; j < nodes.size(); j++) {
++                if (j != i) {
++                    l *= (t - nodes[j]) / (nodes[i] - nodes[j]);
++                }
++            }
++            w[i] += weight[q] * l;
++        }
++    }
++    return w;
++}
++
++// x [count] holds the state at t = 1 on entry and at t = 0 on exit.
++// velocity(x, t, v) writes the field into v and returns false to stop, and is
++// called exactly evaluations times, two of them for the first interval.
++template <typename Velocity>
++static bool ode_solve_abm3(float * x, size_t count, int evaluations, Velocity && velocity) {
++    if (evaluations < ODE_ABM3_MIN_EVALUATIONS) {
++        return false;
++    }
++    const int                 n    = evaluations - 1;
++    const std::vector<double> grid = ode_abm3_grid(n);
++
++    // newest first, at most ODE_ABM3_ORDER of each
++    std::vector<double>             nodes;
++    std::vector<std::vector<float>> field;
++    std::vector<float>              start(x, x + count);  // the state the last interval left from
++
++    // x = from carried over [a, b] on the velocities at hand
++    auto advance = [&](const std::vector<float> & from, double a, double b) {
++        const std::vector<double> w = ode_weights(nodes, a, b);
++        std::copy(from.begin(), from.end(), x);
++        for (size_t k = 0; k < w.size(); k++) {
++            const float   c = (float) ((a - b) * w[k]);
++            const float * v = field[k].data();
++            for (size_t j = 0; j < count; j++) {
++                x[j] -= c * v[j];
++            }
++        }
++    };
++
++    for (int i = 0; i < n; i++) {
++        const double a = grid[(size_t) i];
++        const double b = grid[(size_t) i + 1];
++
++        // the oldest velocity gives its buffer to the new one
++        std::vector<float> v;
++        if (field.size() == ODE_ABM3_ORDER) {
++            v.swap(field.back());
++            field.pop_back();
++            nodes.pop_back();
++        }
++        v.resize(count);
++        if (!velocity((const float *) x, a, v.data())) {
++            return false;
++        }
++        nodes.insert(nodes.begin(), a);
++        field.insert(field.begin(), std::move(v));
++
++        if (i > 1) {
++            advance(start, grid[(size_t) i - 1], a);  // correct the interval just crossed
++        }
++        std::copy(x, x + count, start.begin());
++
++        if (i == 0) {
++            // no history yet: one midpoint step
++            std::vector<float> mid(count);
++            const float        half = (float) ((a - b) * 0.5);
++            for (size_t j = 0; j < count; j++) {
++                mid[j] = x[j] - field[0][j] * half;
++            }
++            std::vector<float> second(count);
++            if (!velocity((const float *) mid.data(), a - (a - b) * 0.5, second.data())) {
++                return false;
++            }
++            for (size_t j = 0; j < count; j++) {
++                x[j] -= second[j] * (float) (a - b);
++            }
++        } else {
++            advance(start, a, b);
++        }
++    }
++    return true;
++}
+diff --git a/src/pipeline.h b/src/pipeline.h
+index 7a796d9..494d21e 100644
+--- a/src/pipeline.h
++++ b/src/pipeline.h
+@@ -20,6 +20,7 @@
+ #include "audio-resample.h"
+ #include "generate.h"
+ #include "model-store.h"
++#include "nar-abm3.h"
+ #include "nar.h"
+ #include "request.h"
+ #include "timer.h"
+@@ -433,6 +434,15 @@ static bool pipeline_generate(Yue2Pipeline *          p,
+         fprintf(stderr, "[Pipeline] FATAL: steps and batch sizes must be positive\n");
+         return false;
+     }
++    const bool abm3 = r.solver == "abm3";
++    if (!abm3 && r.solver != "midpoint") {
++        fprintf(stderr, "[Pipeline] FATAL: solver must be midpoint or abm3\n");
++        return false;
++    }
++    if (abm3 && r.steps < ODE_ABM3_MIN_EVALUATIONS) {
++        fprintf(stderr, "[Pipeline] FATAL: the abm3 solver needs at least %d steps\n", ODE_ABM3_MIN_EVALUATIONS);
++        return false;
++    }
+     if (!yue2_sampling_valid(r.abc_sampling, "abc") || !yue2_sampling_valid(r.semantic_sampling, "semantic")) {
+         return false;
+     }
+@@ -672,7 +682,8 @@ static bool pipeline_generate(Yue2Pipeline *          p,
+                        (*songs)[(size_t) i * M + j].latents.data() + (size_t) start * YUE2_LATENT_DIM,
+                        span * sizeof(float));
+             }
+-            if (!nar_solve(nar, &p->kv, block.data(), frames, M, ar_len, i, r.steps, dbg, cancelled, cancel_data)) {
++            auto solve = abm3 ? nar_solve_abm3 : nar_solve;
++            if (!solve(nar, &p->kv, block.data(), frames, M, ar_len, i, r.steps, dbg, cancelled, cancel_data)) {
+                 return false;
+             }
+             for (int j = 0; j < M; j++) {
+diff --git a/src/request.cpp b/src/request.cpp
+index ad6c564..1d47128 100644
+--- a/src/request.cpp
++++ b/src/request.cpp
+@@ -25,6 +25,7 @@ void request_init(Yue2Request * r) {
+     r->lm_seed          = -1;
+     r->seed             = -1;
+     r->steps            = 32;
++    r->solver           = "midpoint";
+     r->lm_batch_size    = 1;
+     r->synth_batch_size = 1;
+     r->peak_clip        = 10;
+@@ -146,6 +147,9 @@ static void request_parse_obj(yyjson_val * obj, Yue2Request * r) {
+     if ((v = yyjson_obj_get(obj, "steps")) && yyjson_is_int(v)) {
+         r->steps = yyjson_get_int(v);
+     }
++    if ((v = yyjson_obj_get(obj, "solver")) && yyjson_is_str(v)) {
++        r->solver = yy_str(v);
++    }
+     if ((v = yyjson_obj_get(obj, "lm_batch_size")) && yyjson_is_int(v)) {
+         r->lm_batch_size = yyjson_get_int(v);
+     }
+@@ -258,6 +262,9 @@ std::string request_to_json(const Yue2Request * r, bool sparse) {
+     if (!sparse || r->steps != d.steps) {
+         yyjson_mut_obj_add_int(doc, root, "steps", r->steps);
+     }
++    if (!sparse || r->solver != d.solver) {
++        yyjson_mut_obj_add_strncpy(doc, root, "solver", r->solver.c_str(), r->solver.size());
++    }
+     if (!sparse || r->lm_batch_size != d.lm_batch_size) {
+         yyjson_mut_obj_add_int(doc, root, "lm_batch_size", r->lm_batch_size);
+     }
+diff --git a/src/request.h b/src/request.h
+index c508f5b..526464e 100644
+--- a/src/request.h
++++ b/src/request.h
+@@ -42,6 +42,10 @@ struct Yue2Request {
+     int64_t seed;     // -1 = random
+     int     steps;    // 32, midpoint steps of the flow matching ODE
+ 
++    // solver of the flow matching ODE: "midpoint", the reference, spends two
++    // network evaluations per step, "abm3" spends one
++    std::string solver;  // "midpoint"
++
+     // batching: number of songs generated from this prompt. Song i draws
+     // its tokens with lm_seed + i, consecutive seeds.
+     int lm_batch_size;  // 1
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 3139311..679f4cf 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -35,3 +35,7 @@ link_ggml_backends(test-sheetsage)
+ add_executable(test-tokenizer test-tokenizer.cpp)
+ target_link_libraries(test-tokenizer PRIVATE yyjson)
+ link_ggml_backends(test-tokenizer)
++
++# test-ode: the abm3 solver on fields with a known solution, pure CPU, no ggml.
++add_executable(test-ode test-ode.cpp)
++target_include_directories(test-ode PRIVATE ${CMAKE_SOURCE_DIR}/src)
+diff --git a/tests/test-ode.cpp b/tests/test-ode.cpp
+new file mode 100644
+index 0000000..824316a
+--- /dev/null
++++ b/tests/test-ode.cpp
+@@ -0,0 +1,90 @@
++// test-ode.cpp: the abm3 solver against fields with a known solution
++//
++// Pure CPU, no model, no arguments. Exits non zero on the first failure.
++
++#include "ode.h"
++
++#include <cmath>
++#include <cstdio>
++#include <vector>
++
++static int failures = 0;
++
++static void check(bool ok, const char * what, double value) {
++    printf("[Test-ODE] %-58s %-12.4g %s\n", what, value, ok ? "ok" : "FAIL");
++    failures += ok ? 0 : 1;
++}
++
++// dx/dt = -k x + sin(3 t) from t = 1 to 0, solved in closed form
++static double exact(double k, double x1) {
++    auto   particular = [k](double t) { return (k * std::sin(3.0 * t) - 3.0 * std::cos(3.0 * t)) / (k * k + 9.0); };
++    double c          = (x1 - particular(1.0)) * std::exp(k);
++    return c + particular(0.0);
++}
++
++static double error_at(int evaluations, int * calls) {
++    const double       ks[4] = { 0.5, 1.0, 1.5, 2.0 };
++    std::vector<float> x     = { 1.0f, -0.5f, 0.25f, 2.0f };
++    std::vector<float> x1    = x;
++    *calls                   = 0;
++    ode_solve_abm3(x.data(), x.size(), evaluations, [&](const float * s, double t, float * v) {
++        for (int i = 0; i < 4; i++) {
++            v[i] = (float) (-ks[i] * (double) s[i] + std::sin(3.0 * t));
++        }
++        ++*calls;
++        return true;
++    });
++    double worst = 0.0;
++    for (int i = 0; i < 4; i++) {
++        worst = std::max(worst, std::fabs((double) x[(size_t) i] - exact(ks[i], x1[(size_t) i])));
++    }
++    return worst;
++}
++
++int main() {
++    std::vector<double> grid = ode_abm3_grid(23);
++    bool                down = grid.front() == 1.0 && grid.back() == 0.0;
++    for (size_t i = 1; i < grid.size(); i++) {
++        down = down && grid[i] < grid[i - 1];
++    }
++    check(down, "the grid falls strictly from 1 to 0", (double) grid.size());
++    check(std::fabs(grid[12] - 0.528330) < 1e-6, "the grid is the one that was validated", grid[12]);
++
++    // equal nodes give the textbook coefficients
++    std::vector<double> w  = ode_weights({ 0.5, 0.6, 0.7 }, 0.5, 0.4);
++    double              ab = std::fabs(w[0] - 23.0 / 12.0) + std::fabs(w[1] + 16.0 / 12.0) + std::fabs(w[2] - 5.0 / 12.0);
++    check(ab < 1e-12, "Adams-Bashforth 23/12 -16/12 5/12", ab);
++    w         = ode_weights({ 0.4, 0.5, 0.6 }, 0.5, 0.4);
++    double am = std::fabs(w[0] - 5.0 / 12.0) + std::fabs(w[1] - 8.0 / 12.0) + std::fabs(w[2] + 1.0 / 12.0);
++    check(am < 1e-12, "Adams-Moulton 5/12 8/12 -1/12", am);
++
++    int    calls = 0;
++    double e12   = error_at(12, &calls);
++    check(calls == 12, "one call per evaluation asked for", calls);
++    double e24 = error_at(24, &calls);
++    check(calls == 24, "one call per evaluation asked for", calls);
++    check(e24 < 1e-3, "error at 24 evaluations", e24);
++    check(e12 / e24 > 6.0, "halving the step divides the error by 6 or more", e12 / e24);
++
++    // a constant field is crossed exactly, whatever the count
++    for (int evaluations : { 2, 3, 4, 24 }) {
++        std::vector<float> x = { 1.0f, -1.0f };
++        ode_solve_abm3(x.data(), 2, evaluations, [](const float *, double, float * v) {
++            v[0] = 0.25f;
++            v[1] = -2.0f;
++            return true;
++        });
++        double e = std::fabs((double) x[0] - 0.75) + std::fabs((double) x[1] - 1.0);
++        check(e < 1e-5, "a constant field is crossed exactly", e);
++    }
++
++    float one     = 1.0f;
++    int   seen    = 0;
++    bool  stopped = !ode_solve_abm3(&one, 1, 24, [&](const float *, double, float * v) {
++        v[0] = 0.0f;
++        return ++seen < 5;
++    });
++    check(stopped && seen == 5, "a callback returning false stops the solve", seen);
++
++    return failures ? 1 : 0;
++}
+diff --git a/tools/yue-synth.cpp b/tools/yue-synth.cpp
+index eea1ecf..990c7b6 100644
+--- a/tools/yue-synth.cpp
++++ b/tools/yue-synth.cpp
+@@ -49,6 +49,7 @@ static void print_usage(const char * prog) {
+             "  --lm-seed <N>          Token sampling seed\n"
+             "  --seed <N>             Acoustic noise seed\n"
+             "  --steps <N>            Flow matching steps\n"
++            "  --solver <name>        midpoint (default, two evaluations per step) or abm3 (one)\n"
+             "  --adapters <dir>       Directory of LoRA adapters the request names\n"
+             "\n"
+             "Debug:\n"
+@@ -107,6 +108,8 @@ int main(int argc, char ** argv) {
+             r.seed = atoll(argv[++i]);
+         } else if (!strcmp(argv[i], "--steps") && !last) {
+             r.steps = atoi(argv[++i]);
++        } else if (!strcmp(argv[i], "--solver") && !last) {
++            r.solver = argv[++i];
+         } else if (!strcmp(argv[i], "--score") && !last) {
+             score_path = argv[++i];
+         } else if (!strcmp(argv[i], "--tokens") && !last) {
