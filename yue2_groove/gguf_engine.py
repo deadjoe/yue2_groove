@@ -726,6 +726,7 @@ _AR_SONG = re.compile(r"^\[AR\] (Score|Semantic) song 0: (\d+) tokens( \(truncat
 _AR_DONE = re.compile(
     r"^\[AR\] (Score|Semantic): (\d+) tokens over \d+ songs, (\d+) steps, ([\d.]+) s \(([\d.]+) ms/step\)$"
 )
+_NAR_SONG = re.compile(r"^\[NAR\] Song \d+: .*, (\d+) chunks? of \d+, ")
 _NAR_STEP = re.compile(r"^\[NAR\] Step (\d+)/(\d+), (\d+) ms$")
 _NAR_FALLBACK = re.compile(r"^\[NAR\] Fallback: ")
 _NAR_SOLVED = re.compile(r"^\[NAR\] Solved: .* (\d+) steps( of abm3)?, \d+ ms")  # one per chunk
@@ -745,6 +746,7 @@ class ChildLog:
     timing: dict = field(default_factory=dict)
     truncated: dict = field(default_factory=lambda: {"abc": False, "semantic": False})
     tokens: dict = field(default_factory=lambda: {"abc": 0, "semantic": 0})
+    nar_planned: int = 0  # acoustic chunks the engine announced before solving them
     # one (solver, network evaluations) per acoustic chunk, as the engine reports them solved
     nar_chunks: list[tuple[str, int]] = field(default_factory=list)
     nar_fallbacks: int = 0  # chunks abm3 gave no usable result for, solved again with midpoint
@@ -793,6 +795,10 @@ def parse_line(
             "ms_per_step": float(ms),
             "output_tps": int(count) / float(seconds) if float(seconds) > 0 else 0.0,
         }
+        return
+    m = _NAR_SONG.match(line)
+    if m:
+        log.nar_planned += int(m.group(1))
         return
     m = _NAR_STEP.match(line)
     if m:
