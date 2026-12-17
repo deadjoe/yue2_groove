@@ -727,7 +727,8 @@ _AR_DONE = re.compile(
     r"^\[AR\] (Score|Semantic): (\d+) tokens over \d+ songs, (\d+) steps, ([\d.]+) s \(([\d.]+) ms/step\)$"
 )
 _NAR_STEP = re.compile(r"^\[NAR\] Step (\d+)/(\d+), (\d+) ms$")
-_NAR_FALLBACK = re.compile(r"^\[NAR\] Fallback: .* midpoint in (\d+) steps$")
+_NAR_FALLBACK = re.compile(r"^\[NAR\] Fallback: ")
+_NAR_SOLVED = re.compile(r"^\[NAR\] Solved: .* (\d+) steps( of abm3)?, \d+ ms")  # one per chunk
 _VAE_DONE = re.compile(r"^\[VAE\] Tiled decode done: .* (\d+) ms$")
 _VAE_ONE = re.compile(r"^\[VAE\] Decoded: .* (\d+) ms$")  # a song of one tile decodes untiled
 _PIPE_DONE = re.compile(r"^\[Pipeline\] Done: .* in ([\d.]+) s")
@@ -744,7 +745,9 @@ class ChildLog:
     timing: dict = field(default_factory=dict)
     truncated: dict = field(default_factory=lambda: {"abc": False, "semantic": False})
     tokens: dict = field(default_factory=lambda: {"abc": 0, "semantic": 0})
-    nar_fallback: int = 0  # midpoint steps, when abm3 gave no usable result
+    # one (solver, network evaluations) per acoustic chunk, as the engine reports them solved
+    nar_chunks: list[tuple[str, int]] = field(default_factory=list)
+    nar_fallbacks: int = 0  # chunks abm3 gave no usable result for, solved again with midpoint
     fatal: str = ""
     lines: list[str] = field(default_factory=list)
 
@@ -800,7 +803,12 @@ def parse_line(
         return
     m = _NAR_FALLBACK.match(line)
     if m:
-        log.nar_fallback = int(m.group(1))
+        log.nar_fallbacks += 1
+        return
+    m = _NAR_SOLVED.match(line)
+    if m:
+        steps, abm3 = int(m.group(1)), bool(m.group(2))
+        log.nar_chunks.append(("abm3", steps) if abm3 else ("midpoint", 2 * steps))
         return
     m = _VAE_DONE.match(line) or _VAE_ONE.match(line)
     if m:
@@ -1051,6 +1059,26 @@ class GgufPipeline:
     def engine_steps(self) -> int:
         return solver_steps(self.solver, self.ode_steps)
 
+    def _solved(self, log: ChildLog) -> dict:
+        """What the acoustic stage really ran, for ``config.json``.
+
+        The engine solves a song in chunks (more than one on a small context) and falls back to
+        midpoint chunk by chunk.  ``ode_method`` and ``ode_evaluations`` (per chunk) keep naming
+        the solver asked for unless every chunk fell back; the counts beside them tell the rest.
+        """
+        record: dict = {"ode_chunks": len(log.nar_chunks)} if log.nar_chunks else {}
+        if not log.nar_fallbacks:
+            return record
+        record.update(ode_fallback_from=self.solver, ode_fallback_chunks=log.nar_fallbacks)
+        if log.nar_chunks:
+            # the abandoned abm3 passes were computed too
+            record["ode_evaluations_total"] = (
+                sum(n for _, n in log.nar_chunks) + log.nar_fallbacks * self.engine_steps
+            )
+            if all(name == "midpoint" for name, _ in log.nar_chunks):
+                record.update(ode_method="midpoint", ode_evaluations=log.nar_chunks[0][1])
+        return record
+
     def _common_flags(self) -> list[str]:
         flags = []
         if self.max_seq:
@@ -1233,12 +1261,7 @@ class GgufPipeline:
             "engine_seconds": log.timing.get("e2e_seconds"),
         }
         cfg = self.config_dict(request, abc_sampling, semantic_sampling)
-        if log.nar_fallback:  # the engine started over with the reference solver: record that
-            cfg["generation"].update(
-                ode_method="midpoint",
-                ode_evaluations=2 * log.nar_fallback,
-                ode_fallback_from=self.solver,
-            )
+        cfg["generation"].update(self._solved(log))
         identity = adapter.identity(
             {"request": request.to_dict(), "config": cfg, "weights": self.weights}
         )

@@ -11,6 +11,10 @@ A song passes when abm3 is at most 1.25 times as far from the reference as midpo
 1 % of it.  Only the solver differs between the renders, so a failure means the solver or its
 glue broke, not that the model sounds different.
 
+The engine quietly solves a chunk again with midpoint when abm3 gives unusable values.  Here that
+is a failure: it would compare midpoint with itself.  So every render must report the solver and
+the evaluations it was asked for, for every chunk, and return finite latents of the full length.
+
   .venv/bin/python scripts/solver_check.py RUN_DIR [RUN_DIR ...]
 
 The first --seconds (60) of each song are rendered: about 5 minutes a song on an M1 Max.  Take
@@ -21,7 +25,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -31,10 +34,31 @@ import numpy as np
 
 from yue2_groove import config, gguf_engine
 
+LATENT_DIM = 64
 RENDERS = {"reference": ("midpoint", 128), "midpoint": ("midpoint", 32), "abm3": ("abm3", 24)}
 
 
-def render(run: Path, frames: int, solver: str, steps: int, gguf: tuple[Path, Path]) -> np.ndarray:
+class BadRender(Exception):
+    """A render that says nothing about the solver it was meant to test."""
+
+
+def check_render(
+    log: gguf_engine.ChildLog, latent: np.ndarray, frames: int, solver: str, steps: int
+) -> None:
+    if log.nar_fallbacks:
+        raise BadRender(f"{solver} gave no usable result and the engine fell back to midpoint")
+    expected = (solver, steps * (2 if solver == "midpoint" else 1))
+    if not log.nar_chunks or any(chunk != expected for chunk in log.nar_chunks):
+        raise BadRender(f"asked for {expected}, the engine reports {log.nar_chunks or 'nothing'}")
+    if latent.size != frames * LATENT_DIM:
+        raise BadRender(f"{latent.size} latent values for {frames} frames of {LATENT_DIM}")
+    if not np.isfinite(latent).all():
+        raise BadRender("the latents are not finite")
+
+
+def render(
+    run: Path, tokens: np.ndarray, solver: str, steps: int, gguf: tuple[Path, Path]
+) -> np.ndarray:
     saved = json.loads((run / "request.json").read_text(encoding="utf-8"))
     score = run / "score.abc"
     request = SimpleNamespace(**{**saved, "abc": None})
@@ -47,7 +71,7 @@ def render(run: Path, frames: int, solver: str, steps: int, gguf: tuple[Path, Pa
         semantic_sampling=sampling,
         steps=steps,
         solver=solver,
-        semantic_tokens=np.load(run / "semantic.npy")[:frames].tolist(),
+        semantic_tokens=tokens.tolist(),
     )
     with tempfile.TemporaryDirectory(dir=gguf[0].parent) as tmp:
         work = Path(tmp)
@@ -55,12 +79,10 @@ def render(run: Path, frames: int, solver: str, steps: int, gguf: tuple[Path, Pa
         argv = [gguf_engine.binary("yue-synth"), "--model", gguf[0], "--vae", gguf[1]]
         argv += ["--request", work / "request.json", "--out", work / "audio.wav"]
         argv += ["--latent", work / "latent.vae"]
-        done = subprocess.run(
-            [str(a) for a in argv], capture_output=True, check=False, **config.SUBPROCESS_TEXT
-        )
-        if done.returncode != 0:
-            raise SystemExit(f"yue-synth failed:\n{done.stderr[-2000:]}")
-        return np.fromfile(work / "latent.vae", dtype=np.float32)
+        log = gguf_engine.run_child([str(a) for a in argv])
+        latent = np.fromfile(work / "latent.vae", dtype=np.float32)
+    check_render(log, latent, len(tokens), solver, steps)
+    return latent
 
 
 def main(argv=None) -> int:
@@ -81,8 +103,15 @@ def main(argv=None) -> int:
 
     failed = 0
     for run in args.runs:
-        frames = int(args.seconds * gguf_engine.FRAME_RATE)
-        latents = {name: render(run, frames, *how, gguf) for name, how in RENDERS.items()}
+        tokens = np.load(run / "semantic.npy")[: int(args.seconds * gguf_engine.FRAME_RATE)]
+        latents = {}
+        try:
+            for name, how in RENDERS.items():
+                latents[name] = render(run, tokens, *how, gguf)
+        except (BadRender, RuntimeError) as error:  # RuntimeError: yue-synth itself failed
+            failed += 1
+            print(f"FAIL {run.name}: {error}")
+            continue
         exact = latents["reference"]
         error = {
             name: float(np.sqrt(np.mean((latents[name] - exact) ** 2)) / exact.std())

@@ -40,7 +40,8 @@ GROOVE always asks for `abm3`. `midpoint` is the fallback, in two cases:
 - The installed binary does not list `--solver` in its usage text: an older or an unpatched build.
 - `abm3` ends in values latents cannot have (not finite, or far too large). The engine then solves the
   same noise again with `midpoint`, without composing the song again, and the run's `config.json`
-  records it (`ode_method`, `ode_fallback_from`).
+  records it (`ode_fallback_from`, `ode_fallback_chunks`). `scripts/solver_check.py` counts it as a
+  failure.
 
 `YUE2_GROOVE_GGUF_SOLVER=midpoint` forces the old solver.
 
