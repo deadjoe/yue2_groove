@@ -118,6 +118,10 @@ one line in the log and STATUS saying the engine would fit better; nothing else 
    .venv/bin/python -m yue2_groove.gguf_engine install        # → <repo>/bin/yue2cpp
    ```
 
+   A release whose files are not attached yet (they take about two hours, and a platform's build
+   can miss its runner) is served from the newest release that lists them, or, when GitHub's API
+   is out of reach, from `gguf_engine.YUE2CPP_RELEASE`, the release that first carried this pin.
+
    or unpack the asset yourself and point `YUE2_GROOVE_YUE2CPP` at the directory. The archives carry
    the CUDA runtime, so an NVIDIA driver is enough; macOS needs nothing else. (A build from source is
    `cmake -S . -B build && cmake --build build` in a yue2.cpp checkout at the pinned commit, after
