@@ -190,6 +190,7 @@ def test_run_child_streams_progress_and_raises_on_failure(tmp_path, monkeypatch)
         "bad",
         """
         import sys
+        print("cudaMalloc failed: out of memory", file=sys.stderr, flush=True)
         print("[VAE] FATAL: cannot load /nope.gguf", file=sys.stderr, flush=True)
         sys.exit(1)
     """,
@@ -199,8 +200,10 @@ def test_run_child_streams_progress_and_raises_on_failure(tmp_path, monkeypatch)
     log = gguf_engine.run_child([str(ok)], on_progress=lambda s, d, t: seen.append((s, d, t)))
     assert log.backend == "CUDA0" and seen == [("nar", 1, 2), ("nar", 2, 2), ("vae", 1, 1)]
     assert log.timing["vae_seconds"] == 0.077
-    with pytest.raises(RuntimeError, match=r"cannot load /nope\.gguf"):
+    with pytest.raises(RuntimeError, match=r"cannot load /nope\.gguf") as failed:
         gguf_engine.run_child([str(bad)])
+    assert "out of memory" not in str(failed.value)
+    assert failed.value.child_tail[0] == "cudaMalloc failed: out of memory"
 
 
 def test_run_child_cancel_terminates_the_child(tmp_path, monkeypatch):
@@ -638,6 +641,7 @@ def test_install_takes_the_pinned_asset_from_an_earlier_release_when_the_newest_
         raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
 
     monkeypatch.setattr(gguf_engine.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(gguf_engine, "YUE2CPP_RELEASE", "v9.9.7")
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     said = []
@@ -657,7 +661,22 @@ def test_install_takes_the_pinned_asset_from_an_earlier_release_when_the_newest_
     releases[1]["assets"] = releases[2]["assets"] = []
     with pytest.raises(RuntimeError, match="no release lists"):
         gguf_engine.install_binaries(tmp_path / "bin3", tag="latest", say=said.append)
-    # and an unreachable API is not a crash, only the same error
+
+    # an unreachable API (anonymous limit spent): the release that first carried the pin
+    def limited(request, timeout=0):
+        url = getattr(request, "full_url", request)
+        urls.append(url)
+        if url.startswith(gguf_engine.RELEASES_API):
+            raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+        if "/v9.9.7/" in url:
+            return Response(payload.getvalue())
+        raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(gguf_engine.urllib.request, "urlopen", limited)
+    urls.clear()
+    gguf_engine.install_binaries(tmp_path / "bin5", tag="v9.9.9", say=said.append)
+    assert urls[-1] == f"{gguf_engine.RELEASES}/download/v9.9.7/{asset}"
+    # and when even that one lacks it, the same explained error, not a crash
     monkeypatch.setattr(
         gguf_engine.urllib.request,
         "urlopen",
@@ -1281,3 +1300,9 @@ def test_cli_subcommands_parse_and_dispatch(tmp_path, monkeypatch, capsys):
     assert "binaries: not found" in capsys.readouterr().err
     with pytest.raises(SystemExit):
         gguf_engine.main(["nonsense"])
+
+
+def test_the_fallback_release_is_the_one_the_docker_image_and_the_pin_agree_on():
+    dockerfile = (Path(__file__).resolve().parents[1] / "deploy/docker/Dockerfile").read_text()
+    assert f"ARG YUE2CPP_PIN={gguf_engine.YUE2CPP_PIN}\n" in dockerfile
+    assert f"ARG YUE2CPP_RELEASE={gguf_engine.YUE2CPP_RELEASE}\n" in dockerfile

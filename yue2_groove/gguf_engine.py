@@ -61,6 +61,10 @@ from . import config
 # parsed below): an upstream commit and the set of GROOVE's patches on it.  The CI workflow
 # builds what engine/yue2cpp/PIN names; bump both together.
 YUE2CPP_PIN = "dda3571-g1"
+# The release whose workflow first attached that build: installs fall back to it when the release
+# they ask for lacks the files (still building, or a platform's build did not run) and the API that
+# would find another one is out of reach (its anonymous limit is low).  Bump it with the pin.
+YUE2CPP_RELEASE = "v1.0.21"
 YUE2CPP_REPO = "https://github.com/ServeurpersoCom/yue2.cpp"
 
 QUANTS = ("Q8_0", "Q6_K", "Q5_K_M", "BF16")
@@ -893,7 +897,11 @@ def run_child(
                 proc.stderr.close()
     if code != 0:
         detail = log.fatal or "\n".join(log.lines[-8:])
-        raise RuntimeError(f"{Path(argv[0]).name} failed (exit {code}): {detail}")
+        error = RuntimeError(f"{Path(argv[0]).name} failed (exit {code}): {detail}")
+        # the message keeps to the first FATAL; what came before it (an allocation that failed
+        # before a model "cannot load") stays with the error for callers that tell causes apart
+        error.child_tail = list(log.lines[-8:])  # type: ignore[attr-defined]
+        raise error
     return log
 
 
@@ -1604,16 +1612,22 @@ def install_binaries(
         if exc.code != 404:
             raise RuntimeError(f"{url}: HTTP {exc.code}") from exc
         # not on that release (yet): any release listing the pinned asset name will do
-        other = release_with_asset(asset)
-        if other is None or other == tag:
-            raise RuntimeError(
-                f"{url}: HTTP 404 — no release lists {asset}. The binaries are attached to a "
-                "release about two hours after it is published (and releases before the GGUF "
-                "engine carry none); try again later, or `--tag` a release that lists them."
-            ) from exc
+        other = release_with_asset(asset) or YUE2CPP_RELEASE
+        missing = RuntimeError(
+            f"{url}: HTTP 404 — no release lists {asset}. The binaries are attached to a "
+            "release about two hours after it is published (and releases before the GGUF "
+            "engine carry none); try again later, or `--tag` a release that lists them."
+        )
+        if other == tag:
+            raise missing from exc
         url = f"{RELEASES}/download/{other}/{asset}"
         say(f"not on {tag} (yet) — taking {asset} from {other}: {url}")
-        data = _fetch(url)
+        try:
+            data = _fetch(url)
+        except urllib.error.HTTPError as again:
+            if again.code != 404:
+                raise RuntimeError(f"{url}: HTTP {again.code}") from again
+            raise missing from again
     if (dest / "VERSION").is_file():  # ours from an earlier install: no stale libraries left behind
         shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True, exist_ok=True)

@@ -12,7 +12,8 @@ upstream, and what is ours is visible here.
 
 `.github/workflows/yue2cpp.yml` builds exactly this. The binaries report `<commit>-<patch set>`
 (`dda3571-g1`), the release assets carry the same name, and `gguf_engine.YUE2CPP_PIN` must match it
-(a test checks).
+(a test checks). On a pin bump, also set `gguf_engine.YUE2CPP_RELEASE` and the Dockerfile's
+`YUE2CPP_RELEASE` to the first release that carries the new files (a test keeps those two equal).
 
 ## The patches
 
