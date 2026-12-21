@@ -1,0 +1,6 @@
+This archive contains Microsoft Visual C++ runtime libraries (msvcp140, vcruntime140,
+concrt140, vcomp140 and their companions), copyright Microsoft Corporation, redistributed
+unmodified as Distributable Code under the Microsoft Visual Studio license terms:
+https://learn.microsoft.com/visualstudio/releases/2022/redistribution
+They are here for the programs in this archive only, so that they run on a Windows without
+the Visual C++ Redistributable, and are not open source.

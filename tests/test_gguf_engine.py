@@ -1185,15 +1185,16 @@ def test_update_adds_the_licenses_an_older_install_lacks(tmp_path, monkeypatch):
     for cuda, expected in (
         (None, texts),
         ("cudart64_12.dll", texts | {"NOTICE.cuda"}),
+        ("cudart64_12.dll msvcp140.dll", texts | {"NOTICE.cuda", "NOTICE.msvc"}),
         ("libcudart.so.12", texts | {"NOTICE.cuda"}),
     ):
-        dest = tmp_path / (cuda or "metal")
+        dest = tmp_path / (cuda.replace(" ", "+") if cuda else "metal")
         dest.mkdir()
         (dest / "VERSION").write_text(f"yue2.cpp {gguf_engine.YUE2CPP_PIN} test\n")
         (dest / "yue-synth").write_bytes(b"#!/bin/sh\n")
         (dest / "LICENSE.yue2cpp").write_text("kept")
-        if cuda:
-            (dest / cuda).write_bytes(b"")
+        for library in (cuda or "").split():
+            (dest / library).write_bytes(b"")
         gguf_engine.install_binaries(dest)
         found = {p.name for p in dest.iterdir() if p.name.startswith(("LICENSE", "NOTICE"))}
         assert found == expected
