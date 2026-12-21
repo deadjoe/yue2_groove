@@ -323,8 +323,37 @@ jobs:
           foreach ($dll in @("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")) {
             Copy-Item (Join-Path $cuda "bin\$dll") dist\
           }
+          # the Microsoft C++ runtime the programs and every ggml library link (msvcp140,
+          # vcruntime140, and OpenMP's vcomp140 for the CPU backends): a Windows without the
+          # Visual C++ Redistributable has none of them, and the build machine always does
+          $redist = Join-Path $env:VCToolsRedistDir "x64"
+          $crt = Get-ChildItem $redist -Directory -Filter "Microsoft.VC*.CRT" | Select-Object -First 1
+          $omp = Get-ChildItem $redist -Directory -Filter "Microsoft.VC*.OpenMP" | Select-Object -First 1
+          if (-not $crt -or -not $omp) { throw "no Visual C++ redistributable folder under $redist" }
+          Copy-Item (Join-Path $crt.FullName "*.dll") dist\
+          Copy-Item (Join-Path $omp.FullName "vcomp140.dll") dist\
+          Copy-Item groove\yue2_groove\vendor\yue2cpp_licenses\NOTICE.msvc dist\
           "yue2.cpp $env:YUE2CPP_SHORT windows-x64 cuda12.8 vulkan cpu" | Out-File -Encoding ascii dist\VERSION
           Compress-Archive -Path dist\* -DestinationPath "yue2cpp-$env:YUE2CPP_SHORT-windows-x64.zip"
+      - name: Every library the archive needs is in it or part of Windows
+        # The build machine has the Visual C++ runtime installed, so running the programs here
+        # cannot show a missing library; their import tables can.  Allowed outside the archive:
+        # Windows' own libraries and the graphics driver's (nvcuda, vulkan-1).
+        shell: pwsh
+        run: |
+          $system = '^(kernel32|user32|advapi32|shell32|ole32|oleaut32|ws2_32|bcrypt|crypt32|shlwapi|version|dbghelp|ntdll|gdi32|iphlpapi|psapi|rpcrt4|setupapi|winmm|msvcrt|ucrtbase|cfgmgr32|dxgi|nvcuda|vulkan-1)\.dll$|^api-ms-win-|^ext-ms-'
+          $missing = @()
+          foreach ($file in Get-ChildItem dist -File | Where-Object { $_.Extension -in '.exe', '.dll' }) {
+            $imports = dumpbin /nologo /dependents $file.FullName |
+              Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+            foreach ($name in $imports) {
+              if ($name -notmatch $system -and -not (Test-Path (Join-Path dist $name))) {
+                $missing += "$($file.Name) needs $name"
+              }
+            }
+          }
+          if ($missing) { $missing; throw "the archive lacks libraries its programs load" }
+          "every import resolves inside the archive or Windows"
       - name: Contents and smoke test
         shell: pwsh
         run: |

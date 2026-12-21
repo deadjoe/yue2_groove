@@ -1565,11 +1565,14 @@ def add_licenses(directory: Path) -> list[str]:
 
     Archives built before the licenses of ggml, yyjson and llamafile were added stay installed
     while the pin is unchanged, so the texts come from this package, not from another download.
-    Files already there are kept. The CUDA notice goes only where CUDA libraries are."""
+    Files already there are kept. The CUDA and Visual C++ notices go only where those
+    libraries are."""
+    present = {".cuda": "*cudart*", ".msvc": "msvcp140*.dll"}
     added = []
     for source in sorted((Path(__file__).parent / "vendor" / "yue2cpp_licenses").iterdir()):
         target = directory / source.name
-        if target.exists() or (source.suffix == ".cuda" and not any(directory.glob("*cudart*"))):
+        pattern = present.get(source.suffix)
+        if target.exists() or (pattern and not any(directory.glob(pattern))):
             continue
         shutil.copyfile(source, target)
         added.append(source.name)
