@@ -123,7 +123,7 @@ one line in the log and STATUS saying the engine would fit better; nothing else 
    is out of reach, from `gguf_engine.YUE2CPP_RELEASE`, the release that first carried this pin.
 
    or unpack the asset yourself and point `YUE2_GROOVE_YUE2CPP` at the directory. The archives carry
-   the CUDA runtime (and on Windows, from the release after 1.0.22, the Visual C++ runtime), so an
+   the CUDA runtime (and on Windows, from 1.0.23, the Visual C++ runtime), so an
    NVIDIA driver is enough; macOS needs nothing else. (A build from source is
    `cmake -S . -B build && cmake --build build` in a yue2.cpp checkout at the pinned commit, after
    `engine/yue2cpp/apply.sh <checkout>`.)
