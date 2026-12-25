@@ -122,6 +122,44 @@ def test_text_protocol_the_gguf_engine_rebuilds_runs_from(tmp_path):
     assert SymbolicPlan.load(tmp_path).prefix == prefix
 
 
+@pytest.mark.parametrize("abc", ["X:1\nT:é\nK:C\n|C D E F|\n", None])
+def test_the_plan_a_gguf_run_saves_without_torch_is_upstreams_byte_for_byte(tmp_path, abc):
+    """adapter.TextPlan (installs without PyTorch) writes the files SymbolicPlan writes."""
+    import dataclasses
+
+    from yue2.pipeline import SymbolicPlan
+    from yue2.protocol import SongRequest
+
+    from yue2_groove import adapter
+
+    assert {f.name for f in dataclasses.fields(SymbolicPlan)} == set(adapter.TextPlan.__slots__)
+    request = SongRequest(style="pop", lyrics="[Verse]\nla", cot="full", seed=7, abc=abc)
+    fields = (request, abc, [5, 6, 151652], [151643, 1, 2], {"seconds": 1.5, "tokens": 3}, True)
+    SymbolicPlan(*fields).save(tmp_path / "upstream")
+    adapter.TextPlan(*fields).save(tmp_path / "groove")
+    names = sorted(p.name for p in (tmp_path / "upstream").iterdir())
+    assert names == sorted(p.name for p in (tmp_path / "groove").iterdir())
+    for name in names:
+        assert (tmp_path / "groove" / name).read_bytes() == (
+            tmp_path / "upstream" / name
+        ).read_bytes(), name
+    assert SymbolicPlan.load(tmp_path / "groove").prefix == fields[3]
+
+
+def test_without_torch_the_gguf_engine_records_its_plan_with_textplan(monkeypatch):
+    import sys
+
+    from yue2.protocol import SongRequest
+
+    from yue2_groove import adapter
+
+    monkeypatch.delitem(sys.modules, "yue2.pipeline", raising=False)
+    monkeypatch.setitem(sys.modules, "torch", None)  # what a missing torch looks like
+    request = SongRequest(style="pop", lyrics="la", cot="full", seed=1)
+    plan = adapter.symbolic_plan(request, "X:1", [1], [2], {}, False)
+    assert isinstance(plan, adapter.TextPlan) and plan.abc == "X:1" and plan.prefix == [2]
+
+
 def test_saved_artifacts_are_what_the_library_reads(tmp_path):
     """Write a SongResult with upstream's own code and scan it with the Library."""
     from yue2.pipeline import SemanticResult, SongResult, SymbolicPlan

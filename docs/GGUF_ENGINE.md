@@ -205,6 +205,16 @@ acoustic chunk, which is the whole song unless `max_seq` splits it) and checked 
 semantic stream; the run then records `"engine"` and whether they matched the re-tokenization. If
 the exact ids were asked for and cannot be obtained, the run fails rather than recording a guess.
 
+**Without PyTorch.** Generating, planning and decoding with this engine import nothing from
+torch: the run is sampled and decoded by yue2.cpp, and its record is written with upstream's
+tokenizer, prefix rule and storage helpers, none of which need torch. The one upstream object it
+used to borrow, `yue2.pipeline.SymbolicPlan`, lives in a module that imports torch at the top; when
+torch is missing, `adapter.symbolic_plan` returns `adapter.TextPlan`, which saves the same five
+files with the same bytes (`tests/test_contract.py` compares them with upstream's), so the run
+still loads with `SymbolicPlan.load` wherever torch is installed. An app that runs only this
+engine — Aulo on Windows — can therefore leave PyTorch and transformers out. Converting
+checkpoints to GGUF, lyric timing, the web UI and the PyTorch engine still need torch.
+
 ## 4. What it is not
 
 - **Not the same song.** Even the BF16 GGUF differs from PyTorch at the ε level, and any ε forks the
