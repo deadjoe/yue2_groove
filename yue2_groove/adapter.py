@@ -162,10 +162,67 @@ def protocol_ids() -> dict[str, int]:
 
 
 def symbolic_plan(request, abc, abc_ids, prefix, timing, truncated):
-    _require()
-    from yue2.pipeline import SymbolicPlan
+    """Upstream's ``SymbolicPlan``; without PyTorch, a :class:`TextPlan` that saves the same files.
 
-    return SymbolicPlan(request, abc, list(abc_ids), list(prefix), dict(timing), bool(truncated))
+    ``yue2.pipeline`` imports torch at module level, and the GGUF engine needs nothing else
+    from it, so an install that runs only the GGUF engine (an app shipping yue2.cpp alone)
+    can leave PyTorch out.  ``tests/test_contract.py`` checks the two write identical bytes.
+    """
+    _require()
+    fields = (request, abc, list(abc_ids), list(prefix), dict(timing), bool(truncated))
+    try:
+        from yue2.pipeline import SymbolicPlan
+    except ImportError as exc:
+        if exc.name != "torch" and not str(exc).startswith("import of torch"):
+            raise
+        return TextPlan(*fields)
+    return SymbolicPlan(*fields)
+
+
+class TextPlan:
+    """What a GGUF run records of its plan, for installs without PyTorch.
+
+    The fields and ``save`` are those of upstream's ``yue2.pipeline.SymbolicPlan``
+    (yue2-v0.1.6): the same five files with the same bytes, so ``SymbolicPlan.load`` reads
+    them back wherever PyTorch is installed.  Upstream writes them through ``yue2.storage``,
+    which needs no torch, so the JSON and hashes come from the same code.
+    """
+
+    __slots__ = ("abc", "abc_ids", "prefix", "request", "timing", "truncated")
+
+    def __init__(self, request, abc, abc_ids, prefix, timing=None, truncated=False):
+        self.request, self.abc = request, abc
+        self.abc_ids, self.prefix = list(abc_ids), list(prefix)
+        self.timing, self.truncated = dict(timing or {}), bool(truncated)
+
+    def save(self, directory) -> None:
+        import numpy as np
+        from yue2.storage import sha256_file, write_json
+
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        if self.abc is not None:
+            (directory / "score.abc").write_bytes(self.abc.encode("utf-8"))
+        np.save(directory / "abc_tokens.npy", np.asarray(self.abc_ids, dtype=np.int32))
+        np.save(directory / "prefix.npy", np.asarray(self.prefix, dtype=np.int32))
+        write_json(
+            directory / "plan.json",
+            {
+                "request": self.request.to_dict(),
+                "timing": self.timing,
+                "truncated": self.truncated,
+                "prefix": self.prefix,
+                "abc_ids": self.abc_ids,
+                "abc": self.abc,
+            },
+        )
+        names = ["plan.json", "abc_tokens.npy", "prefix.npy"] + (
+            ["score.abc"] if self.abc is not None else []
+        )
+        write_json(
+            directory / "plan_manifest.json",
+            {name: sha256_file(directory / name) for name in names},
+        )
 
 
 # ── pipeline lifecycle ───────────────────────────────────────────────────────
