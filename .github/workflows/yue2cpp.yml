@@ -166,7 +166,7 @@ jobs:
             -e ".[test,gguf]" --overrides overrides/linux.txt
           YUE2_GROOVE_YUE2CPP="$GITHUB_WORKSPACE/dist" .venv/bin/python -m pytest -q -rs \
             tests/test_lyric_timing.py -k yue_attend | tee pytest.log
-          grep -q "3 passed" pytest.log
+          grep -q "4 passed" pytest.log
       - uses: actions/upload-artifact@v4
         with:
           name: yue2cpp-${{ env.YUE2CPP_SHORT }}-linux-x64
