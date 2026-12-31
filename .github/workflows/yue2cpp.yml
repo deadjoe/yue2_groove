@@ -99,6 +99,7 @@ jobs:
             -DGGML_BLAS=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}"
           cmake --build build --config Release -j "$(nproc)"
           build/test-ode
+          build/test-lyric-topk
       - name: Licenses of what the binaries contain
         shell: bash
         run: |
@@ -122,7 +123,7 @@ jobs:
         run: |
           set -e
           mkdir -p dist
-          cp build/yue-synth build/yue-plan build/yue-transcribe \
+          cp build/yue-synth build/yue-plan build/yue-attend build/yue-transcribe \
              build/neural-codec build/quantize build/mp3-codec dist/
           find build -name 'libggml*.so*' -exec cp -P {} dist/ \;
           # the CUDA runtime the cuda backend needs on a machine that has only the driver
@@ -148,7 +149,24 @@ jobs:
           sha256sum "yue2cpp-${YUE2CPP_SHORT}-linux-x64.tar.gz"
           out=$(dist/yue-synth 2>&1 || true); echo "$out" | head -5; echo "$out" | grep -q Usage
           echo "$out" | grep -qF "yue2.cpp ${YUE2CPP_SHORT} "; echo "$out" | grep -q -- --solver
+          out=$(dist/yue-attend 2>&1 || true); echo "$out" | head -3; echo "$out" | grep -q -- --span-start
           out=$(dist/quantize 2>&1 || true); echo "$out" | head -3; echo "$out" | grep -qi usage
+      - uses: astral-sh/setup-uv@v6
+      - name: yue-attend against GROOVE's PyTorch pass (a tiny random model)
+        # the packaged binary, on the CPU (no GPU here): the same positions and weights as
+        # adapter.lyric_attention, which the lyric timing of the PyTorch engine uses
+        working-directory: groove
+        run: |
+          set -o pipefail
+          uv venv .venv --python 3.12
+          uv pip install --python .venv/bin/python "torch==2.10.0" \
+            --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python .venv/bin/python \
+            "yue2-infer @ git+https://github.com/multimodal-art-projection/YuE@fbd00cca9aaaa2c0601b65b992921367642b8d5e" \
+            -e ".[test,gguf]" --overrides overrides/linux.txt
+          YUE2_GROOVE_YUE2CPP="$GITHUB_WORKSPACE/dist" .venv/bin/python -m pytest -q -rs \
+            tests/test_lyric_timing.py -k yue_attend | tee pytest.log
+          grep -q "3 passed" pytest.log
       - uses: actions/upload-artifact@v4
         with:
           name: yue2cpp-${{ env.YUE2CPP_SHORT }}-linux-x64
@@ -191,6 +209,7 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_BLAS=ON
           cmake --build build --config Release -j "$(sysctl -n hw.ncpu)"
           build/test-ode
+          build/test-lyric-topk
       - name: Licenses of what the binaries contain
         shell: bash
         run: |
@@ -208,7 +227,7 @@ jobs:
           set -e
           mkdir -p dist
           cd build
-          for bin in yue-synth yue-plan yue-transcribe neural-codec quantize mp3-codec; do
+          for bin in yue-synth yue-plan yue-attend yue-transcribe neural-codec quantize mp3-codec; do
             install_name_tool -add_rpath @executable_path "$bin"
             cp "$bin" ../dist/
           done
@@ -222,6 +241,7 @@ jobs:
           shasum -a 256 "yue2cpp-${YUE2CPP_SHORT}-macos-arm64-metal.tar.gz"
           out=$(dist/yue-synth 2>&1 || true); echo "$out" | head -5; echo "$out" | grep -q Usage
           echo "$out" | grep -qF "yue2.cpp ${YUE2CPP_SHORT} "; echo "$out" | grep -q -- --solver
+          out=$(dist/yue-attend 2>&1 || true); echo "$out" | head -3; echo "$out" | grep -q -- --span-start
           out=$(dist/quantize 2>&1 || true); echo "$out" | head -3; echo "$out" | grep -qi usage
       - uses: actions/upload-artifact@v4
         with:
@@ -290,9 +310,11 @@ jobs:
             -DCMAKE_PREFIX_PATH="$PWD/spirv-headers/install"
           cmake --build build --config Release -j $env:NUMBER_OF_PROCESSORS
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $test = Get-ChildItem -Recurse build -Include test-ode.exe | Select-Object -First 1
-          & $test.FullName
-          if ($LASTEXITCODE -ne 0) { throw "test-ode failed" }
+          foreach ($name in @("test-ode", "test-lyric-topk")) {
+            $test = Get-ChildItem -Recurse build -Include "$name.exe" | Select-Object -First 1
+            & $test.FullName
+            if ($LASTEXITCODE -ne 0) { throw "$name failed" }
+          }
       - name: Licenses of what the binaries contain
         shell: bash
         run: |
@@ -316,7 +338,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Get-ChildItem -Recurse build -Include yue-synth.exe, yue-plan.exe, yue-transcribe.exe, neural-codec.exe, quantize.exe, mp3-codec.exe, ggml*.dll |
+          Get-ChildItem -Recurse build -Include yue-synth.exe, yue-plan.exe, yue-attend.exe, yue-transcribe.exe, neural-codec.exe, quantize.exe, mp3-codec.exe, ggml*.dll |
             ForEach-Object { Copy-Item $_.FullName dist\ }
           # the CUDA runtime the cuda backend needs on a machine that has only the driver
           $cuda = $env:CUDA_PATH
@@ -367,6 +389,8 @@ jobs:
           if ($out -notmatch "Usage") { throw "yue-synth did not print its usage" }
           if (-not $out.Contains("yue2.cpp $env:YUE2CPP_SHORT ")) { throw "yue-synth reports another version" }
           if (-not $out.Contains("--solver")) { throw "yue-synth has no --solver" }
+          $out = (& dist\yue-attend.exe 2>&1 | Out-String)
+          if (-not $out.Contains("--span-start")) { throw "yue-attend did not print its usage" }
           $out = (& dist\quantize.exe 2>&1 | Out-String)
           if ($out -notmatch "(?i)usage") { throw "quantize did not print its usage" }
           exit 0

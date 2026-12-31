@@ -1,0 +1,608 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7a2ea75..d81627b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -115,6 +115,10 @@ add_executable(yue-plan tools/yue-plan.cpp src/request.cpp)
+ target_link_libraries(yue-plan PRIVATE yyjson)
+ link_ggml_backends(yue-plan)
+ 
++# yue-attend: where chosen attention heads look in a span (GROOVE lyric timing)
++add_executable(yue-attend tools/yue-attend.cpp)
++link_ggml_backends(yue-attend)
++
+ # yue-transcribe: audio to score (SheetSage2 transcriber)
+ add_executable(yue-transcribe tools/yue-transcribe.cpp)
+ target_link_libraries(yue-transcribe PRIVATE yyjson)
+diff --git a/src/lyric-attn.h b/src/lyric-attn.h
+new file mode 100644
+index 0000000..335c95c
+--- /dev/null
++++ b/src/lyric-attn.h
+@@ -0,0 +1,246 @@
++// lyric-attn.h : where chosen attention heads of the AR backbone look in a span
++//
++// GROOVE patch (engine/yue2cpp, 0003). A teacher forced pass over a finished song's
++// own tokens, the arithmetic of qw3lm_forward, that also reports, for a few
++// (layer, head) pairs, the attention weights each query row gives to the positions
++// of one span (the lyrics). GROOVE times lyric lines from them.
++//
++// The pass runs in chunks of query rows through the same KV cache the generation
++// uses, and stops after the deepest layer asked for. Its own attention keeps
++// upstream's flash path; only the chosen heads get an explicit softmax(QK^T), over
++// the full causal row so the weights are the model's, then cut to the span. Nothing
++// here changes qw3lm_forward or any upstream file.
++#pragma once
++
++#include "lyric-topk.h"
++#include "qwen3-lm.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <vector>
++
++struct LyricHead {
++    int layer;
++    int head;
++};
++
++// For every query row from audio_from on and every head of `heads`: the top_k
++// positions of [span0, span1) it attends to most (relative to span0) and their
++// weights, highest first. Rows of fewer than top_k span positions leave the tail
++// at 0. index and weight hold [heads, rows, top_k], rows = n_ids - audio_from.
++struct LyricAttention {
++    std::vector<int16_t> index;
++    std::vector<float>   weight;
++    int                  rows  = 0;
++    int                  top_k = 0;
++};
++
++// One chunk [r0, r1) of the pass: writes the chunk's K/V of layers 0..last_layer
++// into set 0 and returns, per chosen head, the [width, r1 - r0] span weights.
++static bool lyric_attn_chunk(Qwen3LM *                         m,
++                             Qw3lmKvCache *                    kv,
++                             const int *                       ids,
++                             int                               r0,
++                             int                               r1,
++                             int                               span0,
++                             int                               span1,
++                             const std::vector<LyricHead> &    heads,
++                             int                               last_layer,
++                             std::vector<std::vector<float>> * probs) {
++    if (m->batch_graph.graph.sched_allocated) {
++        static_graph_release(&m->batch_graph.graph, m->sched);
++        m->batch_graph.built = false;
++    }
++    const Qwen3LMConfig & c      = m->cfg;
++    const int             D      = c.head_dim;
++    const int             Nh     = c.n_heads;
++    const int             Nkv    = c.n_kv_heads;
++    const int             S      = r1 - r0;
++    const int             width  = span1 - span0;
++    const int             kv_len = r1;
++    if (kv->pos[0] != r0 || kv_len > kv->cfg.max_seq_len) {
++        fprintf(stderr, "[Lyric] FATAL: chunk %d..%d does not follow the cache (at %d, size %d)\n", r0, r1, kv->pos[0],
++                kv->cfg.max_seq_len);
++        return false;
++    }
++    const int kv_pad_raw = (int) GGML_PAD(kv_len, 256);
++    const int n_kv_pad   = kv_pad_raw < kv->cfg.max_seq_len ? kv_pad_raw : kv->cfg.max_seq_len;
++
++    struct ggml_context * ctx = graph_arena_begin(&m->arena_prefill);
++    struct ggml_cgraph *  gf  = ggml_new_graph_custom(ctx, QW3LM_GRAPH_NODES, false);
++
++    struct ggml_tensor * positions = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, S);
++    ggml_set_input(positions);
++    struct ggml_tensor * mask = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, n_kv_pad, S);
++    ggml_set_input(mask);
++    struct ggml_tensor * token_ids_t = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, S);
++    ggml_set_input(token_ids_t);
++    struct ggml_tensor * kv_rows = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, S);
++    ggml_set_input(kv_rows);
++
++    const float scale = 1.0f / sqrtf((float) D);
++    const int   group = Nh / Nkv;  // query heads per K/V head (upstream's repeat_interleave)
++
++    std::vector<struct ggml_tensor *> outs(heads.size(), nullptr);
++    struct ggml_tensor *              hidden = ggml_get_rows(ctx, m->embed_tokens, token_ids_t);
++    for (int l = 0; l <= last_layer; l++) {
++        Qwen3Layer *         ly      = &m->layers[l];
++        struct ggml_tensor * cache_k = kv->k[0][l];
++        struct ggml_tensor * cache_v = kv->v[0][l];
++        struct ggml_tensor * norm    = qwen3_rms_norm(ctx, hidden, ly->input_layernorm, c.rms_norm_eps);
++
++        // qw3lm_build_attn, step for step
++        struct ggml_tensor *q, *k, *v;
++        qwen3_qkv_heads(ctx, ly, norm, D, Nh, Nkv, S, &q, &k, &v);
++        q = ggml_rms_norm(ctx, q, c.rms_norm_eps);
++        q = ggml_mul(ctx, q, qwen3_f32(ctx, ly->q_norm));
++        k = ggml_rms_norm(ctx, k, c.rms_norm_eps);
++        k = ggml_mul(ctx, k, qwen3_f32(ctx, ly->k_norm));
++        q = ggml_rope_ext(ctx, q, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
++        k = ggml_rope_ext(ctx, k, positions, NULL, D, 2, 0, c.rope_theta, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f);
++        q = ggml_permute(ctx, q, 0, 2, 1, 3);  // [D, S, Nh]
++        k = ggml_permute(ctx, k, 0, 2, 1, 3);  // [D, S, Nkv]
++        v = ggml_permute(ctx, v, 0, 2, 1, 3);  // [D, S, Nkv]
++        if (m->clamp_fp16) {
++            v = ggml_clamp(ctx, v, -65504.0f, 65504.0f);
++        }
++        ggml_build_forward_expand(gf, ggml_set_rows(ctx, cache_k, k, kv_rows));
++        ggml_build_forward_expand(gf, ggml_set_rows(ctx, cache_v, v, kv_rows));
++
++        // The chosen heads of this layer: the same scores, the same mask and scale,
++        // a softmax over the whole causal row, then the span's columns
++        for (size_t n = 0; n < heads.size(); n++) {
++            if (heads[n].layer != l) {
++                continue;
++            }
++            const int            h   = heads[n].head;
++            struct ggml_tensor * q_h = ggml_cont(ctx, ggml_view_2d(ctx, q, D, S, q->nb[1], (size_t) h * q->nb[2]));
++            struct ggml_tensor * k_h =
++                ggml_view_2d(ctx, cache_k, D, n_kv_pad, cache_k->nb[1], (size_t) (h / group) * cache_k->nb[2]);
++            struct ggml_tensor * scores = ggml_mul_mat(ctx, k_h, q_h);  // [n_kv_pad, S]
++            ggml_prec_set_acc(scores, GGML_PREC_F32);
++            struct ggml_tensor * p    = ggml_soft_max_ext(ctx, scores, mask, scale, 0.0f);
++            struct ggml_tensor * span = ggml_view_2d(ctx, p, width, S, p->nb[1], (size_t) span0 * p->nb[0]);
++            outs[n]                   = ggml_cont(ctx, span);  // [width, S]
++            ggml_set_output(outs[n]);
++            ggml_build_forward_expand(gf, outs[n]);
++        }
++
++        if (l == last_layer) {
++            break;  // its K/V are written and its heads read: nothing deeper is needed
++        }
++        struct ggml_tensor * k_full = ggml_view_3d(ctx, cache_k, D, n_kv_pad, Nkv, cache_k->nb[1], cache_k->nb[2], 0);
++        struct ggml_tensor * v_full = ggml_view_3d(ctx, cache_v, D, n_kv_pad, Nkv, cache_v->nb[1], cache_v->nb[2], 0);
++        struct ggml_tensor * attn   = m->use_flash_attn ?
++                                          ggml_flash_attn_ext(ctx, q, k_full, v_full, mask, scale, 0.0f, 0.0f) :
++                                          qwen3_attn_f32(ctx, q, k_full, v_full, mask, scale);
++        if (m->use_flash_attn) {
++            ggml_prec_set_acc(attn, GGML_PREC_F32);
++        }
++        attn   = ggml_reshape_2d(ctx, attn, Nh * D, S);
++        hidden = ggml_add(ctx, hidden, qwen3_linear(ctx, ly->o_proj, attn));
++        if (m->clamp_fp16) {
++            hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
++        }
++        norm   = qwen3_rms_norm(ctx, hidden, ly->post_attn_layernorm, c.rms_norm_eps);
++        hidden = ggml_add(ctx, hidden, qwen3_build_mlp(ctx, ly, norm, S));
++        if (m->clamp_fp16) {
++            hidden = ggml_clamp(ctx, hidden, -65504.0f, 65504.0f);
++        }
++    }
++
++    ggml_backend_sched_reset(m->sched);
++    if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
++        fprintf(stderr, "[Lyric] FATAL: failed to allocate graph (%d rows)\n", S);
++        return false;
++    }
++    ggml_backend_tensor_set(token_ids_t, ids + r0, 0, (size_t) S * sizeof(int));
++    {
++        std::vector<int>      pos(S);
++        std::vector<int64_t>  rows(S);
++        std::vector<uint16_t> mask_data((size_t) n_kv_pad * S);
++        for (int i = 0; i < S; i++) {
++            pos[i]  = r0 + i;
++            rows[i] = r0 + i;
++            for (int j = 0; j < n_kv_pad; j++) {
++                mask_data[(size_t) i * n_kv_pad + j] = ggml_fp32_to_fp16(j <= r0 + i ? 0.0f : -INFINITY);
++            }
++        }
++        ggml_backend_tensor_set(positions, pos.data(), 0, pos.size() * sizeof(int));
++        ggml_backend_tensor_set(kv_rows, rows.data(), 0, rows.size() * sizeof(int64_t));
++        ggml_backend_tensor_set(mask, mask_data.data(), 0, mask_data.size() * sizeof(uint16_t));
++    }
++    if (ggml_backend_sched_graph_compute(m->sched, gf) != GGML_STATUS_SUCCESS) {
++        fprintf(stderr, "[Lyric] FATAL: compute failed (%d rows)\n", S);
++        return false;
++    }
++    probs->assign(heads.size(), {});
++    for (size_t n = 0; n < heads.size(); n++) {
++        (*probs)[n].resize((size_t) width * S);
++        ggml_backend_tensor_get(outs[n], (*probs)[n].data(), 0, (*probs)[n].size() * sizeof(float));
++    }
++    kv->pos[0] = r1;
++    return true;
++}
++
++// The whole pass over ids[0, n_ids). cancelled() is asked between chunks.
++template <typename Cancelled>
++static bool lyric_attention(Qwen3LM *                      m,
++                            Qw3lmKvCache *                 kv,
++                            const std::vector<int> &       ids,
++                            int                            audio_from,
++                            int                            span0,
++                            int                            span1,
++                            const std::vector<LyricHead> & heads,
++                            int                            top_k,
++                            int                            chunk,
++                            LyricAttention *               out,
++                            Cancelled                      cancelled) {
++    const int n_ids = (int) ids.size();
++    const int width = span1 - span0;
++    if (heads.empty() || top_k <= 0 || chunk <= 0 || span0 < 0 || width <= 0 || span1 > audio_from ||
++        audio_from > n_ids || n_ids > kv->cfg.max_seq_len) {
++        fprintf(stderr, "[Lyric] FATAL: bad span %d..%d, audio from %d of %d tokens, top_k %d\n", span0, span1,
++                audio_from, n_ids, top_k);
++        return false;
++    }
++    int last_layer = 0;
++    for (const LyricHead & h : heads) {
++        if (h.layer < 0 || h.layer >= m->cfg.n_layers || h.head < 0 || h.head >= m->cfg.n_heads) {
++            fprintf(stderr, "[Lyric] FATAL: no head %d of layer %d\n", h.head, h.layer);
++            return false;
++        }
++        last_layer = std::max(last_layer, h.layer);
++    }
++    if (width > INT16_MAX + 1) {
++        fprintf(stderr, "[Lyric] FATAL: a span of %d positions does not fit int16 indices\n", width);
++        return false;
++    }
++    out->rows  = n_ids - audio_from;
++    out->top_k = top_k;
++    out->index.assign(heads.size() * (size_t) out->rows * top_k, 0);
++    out->weight.assign(heads.size() * (size_t) out->rows * top_k, 0.0f);
++    kv->pos[0] = 0;
++
++    std::vector<std::vector<float>> probs;
++    std::vector<int>                order;
++    for (int r0 = 0; r0 < n_ids; r0 += chunk) {
++        if (cancelled()) {
++            fprintf(stderr, "[Lyric] Cancelled\n");
++            return false;
++        }
++        const int r1 = std::min(n_ids, r0 + chunk);
++        if (!lyric_attn_chunk(m, kv, ids.data(), r0, r1, span0, span1, heads, last_layer, &probs)) {
++            return false;
++        }
++        for (int r = std::max(r0, audio_from); r < r1; r++) {
++            for (size_t n = 0; n < heads.size(); n++) {
++                const size_t at = (n * (size_t) out->rows + (size_t) (r - audio_from)) * top_k;
++                lyric_top_k(probs[n].data() + (size_t) (r - r0) * width, width, top_k, &out->index[at],
++                            &out->weight[at], &order);
++            }
++        }
++        fprintf(stderr, "[Lyric] %d/%d tokens\n", r1, n_ids);
++    }
++    return true;
++}
+diff --git a/src/lyric-topk.h b/src/lyric-topk.h
+new file mode 100644
+index 0000000..ccc9945
+--- /dev/null
++++ b/src/lyric-topk.h
+@@ -0,0 +1,28 @@
++// lyric-topk.h : the strongest positions of one row of attention weights
++//
++// GROOVE patch (engine/yue2cpp, 0003), the selection lyric-attn.h makes per query
++// row. Plain C++, no GGML, so tests/test-lyric-topk.cpp checks it without a model.
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <vector>
++
++// The k largest of row[0..width) as positions and weights, highest first. Equal
++// weights keep the earlier position first (torch.topk's order on CPU and GPU is
++// not specified; this one is, so a rerun gives the same file). Writes
++// min(k, width) entries; order is scratch of at least width.
++static int lyric_top_k(const float * row, int width, int k, int16_t * index, float * weight, std::vector<int> * order) {
++    const int n = std::min(k, width);
++    order->resize(width);
++    for (int j = 0; j < width; j++) {
++        (*order)[j] = j;
++    }
++    std::partial_sort(order->begin(), order->begin() + n, order->begin() + width,
++                      [row](int a, int b) { return row[a] > row[b] || (row[a] == row[b] && a < b); });
++    for (int j = 0; j < n; j++) {
++        index[j]  = (int16_t) (*order)[j];
++        weight[j] = row[(*order)[j]];
++    }
++    return n;
++}
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 679f4cf..0fae7f0 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -39,3 +39,7 @@ link_ggml_backends(test-tokenizer)
+ # test-ode: the abm3 solver on fields with a known solution, pure CPU, no ggml.
+ add_executable(test-ode test-ode.cpp)
+ target_include_directories(test-ode PRIVATE ${CMAKE_SOURCE_DIR}/src)
++
++# test-lyric-topk: the per row selection of yue-attend, pure CPU, no ggml.
++add_executable(test-lyric-topk test-lyric-topk.cpp)
++target_include_directories(test-lyric-topk PRIVATE ${CMAKE_SOURCE_DIR}/src)
+diff --git a/tests/test-lyric-topk.cpp b/tests/test-lyric-topk.cpp
+new file mode 100644
+index 0000000..8192f70
+--- /dev/null
++++ b/tests/test-lyric-topk.cpp
+@@ -0,0 +1,52 @@
++// test-lyric-topk.cpp: the per row selection yue-attend reports
++//
++// Pure CPU, no model, no arguments. Exits non zero on the first failure.
++
++#include "lyric-topk.h"
++
++#include <cstdio>
++#include <vector>
++
++static int failures = 0;
++
++static void check(bool ok, const char * what) {
++    printf("[Test-TopK] %-52s %s\n", what, ok ? "ok" : "FAIL");
++    failures += ok ? 0 : 1;
++}
++
++int main() {
++    std::vector<int> order;
++    {
++        const float row[6]    = { 0.05f, 0.40f, 0.10f, 0.30f, 0.05f, 0.10f };
++        int16_t     index[4]  = {};
++        float       weight[4] = {};
++        const int   n         = lyric_top_k(row, 6, 4, index, weight, &order);
++        check(n == 4, "four of six");
++        check(index[0] == 1 && index[1] == 3, "highest first");
++        check(index[2] == 2 && index[3] == 5, "a tie keeps the earlier position first");
++        check(weight[0] == 0.40f && weight[1] == 0.30f && weight[2] == 0.10f && weight[3] == 0.10f,
++              "weights follow their positions");
++    }
++    {
++        const float row[2]    = { 0.2f, 0.7f };
++        int16_t     index[4]  = { -1, -1, -1, -1 };
++        float       weight[4] = { -1, -1, -1, -1 };
++        const int   n         = lyric_top_k(row, 2, 4, index, weight, &order);
++        check(n == 2 && index[0] == 1 && index[1] == 0, "a span narrower than k gives what it has");
++        check(index[2] == -1 && weight[3] == -1.0f, "and leaves the rest alone");
++    }
++    {
++        std::vector<float> row(40000, 0.0f);
++        row[33000]        = 0.9f;
++        row[7]            = 0.5f;
++        int16_t index[2]  = {};
++        float   weight[2] = {};
++        lyric_top_k(row.data(), 32768, 2, index, weight, &order);
++        check(index[0] == 7, "positions past 32767 are never read");
++        row[32767] = 0.95f;
++        lyric_top_k(row.data(), 32768, 2, index, weight, &order);
++        check(index[0] == 32767 && index[1] == 7, "the widest span still fits int16");
++    }
++    printf("[Test-TopK] %s\n", failures ? "FAILED" : "all passed");
++    return failures ? 1 : 0;
++}
+diff --git a/tools/yue-attend.cpp b/tools/yue-attend.cpp
+new file mode 100644
+index 0000000..17ddf59
+--- /dev/null
++++ b/tools/yue-attend.cpp
+@@ -0,0 +1,231 @@
++// yue-attend.cpp: where chosen attention heads look while the backbone reads a song
++//
++// GROOVE patch (engine/yue2cpp, 0003). Reads the token ids of a finished song (the
++// prompt and its semantic tokens, as generated), runs the AR backbone over them
++// teacher forced, and writes, for each chosen (layer, head) and each token from
++// --audio-from on, the --top-k positions of the span [--span-start, --span-end) it
++// attends to most and their weights. GROOVE times lyric lines from these
++// (yue2_groove/lyric_timing.py); see src/lyric-attn.h.
++
++#include "backend.h"
++#include "lyric-attn.h"
++#include "version.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++
++static void print_usage(const char * prog) {
++    fprintf(stderr, "yue2.cpp %s\n\n", YUE2_VERSION);
++    fprintf(stderr,
++            "Usage: %s --model <gguf> --ids <file> --audio-from <N> --span-start <N> --span-end <N>\n"
++            "          --heads <layer:head,...> --out-index <npy> --out-weight <npy> [options]\n"
++            "\n"
++            "Required:\n"
++            "  --model <gguf>         Backbone GGUF\n"
++            "  --ids <file>           Token ids, little endian int32\n"
++            "  --audio-from <N>       First token whose attention is reported\n"
++            "  --span-start <N>       First position of the span (inclusive)\n"
++            "  --span-end <N>         End of the span (exclusive), at most --audio-from\n"
++            "  --heads <list>         layer:head pairs, comma separated (0 based)\n"
++            "  --out-index <npy>      int16 [heads, tokens, top_k]: span positions, highest first\n"
++            "  --out-weight <npy>     float32 [heads, tokens, top_k]: their attention weights\n"
++            "\n"
++            "Optional:\n"
++            "  --top-k <N>            Positions kept per head and token (default: 4)\n"
++            "  --chunk <N>            Query rows per pass (default: 512)\n"
++            "  --device <name>        Compute device: CUDA0, Vulkan0, MTL0, CPU...\n"
++            "                         (default: best available)\n"
++            "\n"
++            "Debug:\n"
++            "  --no-fa                Disable flash attention\n"
++            "  --clamp-fp16           Clamp hidden states to FP16 range\n",
++            prog);
++}
++
++// NumPy .npy, format 1.0, C order
++static bool write_npy(const char *                path,
++                      const char *                descr,
++                      const std::vector<size_t> & shape,
++                      const void *                data,
++                      size_t                      bytes) {
++    std::string dims;
++    for (size_t i = 0; i < shape.size(); i++) {
++        dims += std::to_string(shape[i]) + (shape.size() == 1 || i + 1 < shape.size() ? "," : "");
++        if (i + 1 < shape.size()) {
++            dims += " ";
++        }
++    }
++    std::string  header = std::string("{'descr': '") + descr + "', 'fortran_order': False, 'shape': (" + dims + "), }";
++    const size_t fixed  = 10;  // magic(6) + version(2) + header length(2)
++    while ((fixed + header.size() + 1) % 64 != 0) {
++        header += ' ';
++    }
++    header += '\n';
++    FILE * f = fopen(path, "wb");
++    if (!f) {
++        fprintf(stderr, "[Attend] FATAL: cannot write %s\n", path);
++        return false;
++    }
++    const unsigned char magic[8]  = { 0x93, 'N', 'U', 'M', 'P', 'Y', 1, 0 };
++    const uint16_t      len       = (uint16_t) header.size();
++    const unsigned char len_le[2] = { (unsigned char) (len & 0xff), (unsigned char) (len >> 8) };
++    bool                ok        = fwrite(magic, 1, 8, f) == 8 && fwrite(len_le, 1, 2, f) == 2 &&
++              fwrite(header.data(), 1, header.size(), f) == header.size() &&
++              (bytes == 0 || fwrite(data, 1, bytes, f) == bytes);
++    ok = fclose(f) == 0 && ok;
++    if (!ok) {
++        fprintf(stderr, "[Attend] FATAL: cannot write %s\n", path);
++    }
++    return ok;
++}
++
++static bool read_ids(const char * path, std::vector<int> * ids) {
++    FILE * f = fopen(path, "rb");
++    if (!f) {
++        fprintf(stderr, "[Attend] FATAL: cannot read %s\n", path);
++        return false;
++    }
++    unsigned char b[4];
++    while (fread(b, 1, 4, f) == 4) {
++        ids->push_back((int) ((uint32_t) b[0] | (uint32_t) b[1] << 8 | (uint32_t) b[2] << 16 | (uint32_t) b[3] << 24));
++    }
++    fclose(f);
++    if (ids->empty()) {
++        fprintf(stderr, "[Attend] FATAL: no token ids in %s\n", path);
++        return false;
++    }
++    return true;
++}
++
++static bool parse_heads(const char * text, std::vector<LyricHead> * heads) {
++    const char * p = text;
++    while (*p) {
++        char *     end   = nullptr;
++        const long layer = strtol(p, &end, 10);
++        if (end == p || *end != ':') {
++            return false;
++        }
++        p               = end + 1;
++        const long head = strtol(p, &end, 10);
++        if (end == p || (*end != ',' && *end != '\0')) {
++            return false;
++        }
++        heads->push_back({ (int) layer, (int) head });
++        p = *end == ',' ? end + 1 : end;
++    }
++    return !heads->empty();
++}
++
++int main(int argc, char ** argv) {
++    const char *           model_path  = nullptr;
++    const char *           ids_path    = nullptr;
++    const char *           index_path  = nullptr;
++    const char *           weight_path = nullptr;
++    const char *           device      = nullptr;
++    int                    audio_from = -1, span0 = -1, span1 = -1, top_k = 4, chunk = 512;
++    bool                   no_fa = false, clamp_fp16 = false;
++    std::vector<LyricHead> heads;
++
++    for (int i = 1; i < argc; i++) {
++        bool last = i + 1 >= argc;
++        if (!strcmp(argv[i], "--model") && !last) {
++            model_path = argv[++i];
++        } else if (!strcmp(argv[i], "--ids") && !last) {
++            ids_path = argv[++i];
++        } else if (!strcmp(argv[i], "--audio-from") && !last) {
++            audio_from = atoi(argv[++i]);
++        } else if (!strcmp(argv[i], "--span-start") && !last) {
++            span0 = atoi(argv[++i]);
++        } else if (!strcmp(argv[i], "--span-end") && !last) {
++            span1 = atoi(argv[++i]);
++        } else if (!strcmp(argv[i], "--heads") && !last) {
++            if (!parse_heads(argv[++i], &heads)) {
++                fprintf(stderr, "[Attend] FATAL: --heads takes layer:head pairs, e.g. 24:14,7:1\n");
++                return 1;
++            }
++        } else if (!strcmp(argv[i], "--out-index") && !last) {
++            index_path = argv[++i];
++        } else if (!strcmp(argv[i], "--out-weight") && !last) {
++            weight_path = argv[++i];
++        } else if (!strcmp(argv[i], "--top-k") && !last) {
++            top_k = atoi(argv[++i]);
++        } else if (!strcmp(argv[i], "--chunk") && !last) {
++            chunk = atoi(argv[++i]);
++        } else if (!strcmp(argv[i], "--device") && !last) {
++            device = argv[++i];
++        } else if (!strcmp(argv[i], "--no-fa")) {
++            no_fa = true;
++        } else if (!strcmp(argv[i], "--clamp-fp16")) {
++            clamp_fp16 = true;
++        } else {
++            print_usage(argv[0]);
++            return 1;
++        }
++    }
++    if (!model_path || !ids_path || !index_path || !weight_path || heads.empty() || audio_from < 0 || span0 < 0 ||
++        span1 < 0) {
++        print_usage(argv[0]);
++        return 1;
++    }
++    if (device && !backend_set_device(device)) {
++        print_usage(argv[0]);
++        return 1;
++    }
++
++    std::vector<int> ids;
++    if (!read_ids(ids_path, &ids)) {
++        return 1;
++    }
++
++    Qwen3LM lm;
++    if (!qw3lm_load(&lm, model_path, {})) {
++        return 1;
++    }
++    lm.use_flash_attn = lm.use_flash_attn && !no_fa;
++    lm.clamp_fp16     = clamp_fp16;
++    for (const LyricHead & h : heads) {
++        if (h.layer < 0 || h.layer >= lm.cfg.n_layers || h.head < 0 || h.head >= lm.cfg.n_heads) {
++            fprintf(stderr, "[Attend] FATAL: the backbone has no head %d:%d\n", h.layer, h.head);
++            qw3lm_free(&lm);
++            return 1;
++        }
++    }
++
++    // One cache set, sized to the song rather than the model's context
++    Qwen3LMConfig cfg = lm.cfg;
++    cfg.max_seq_len   = (int) GGML_PAD((int) ids.size(), 256);
++    if (cfg.max_seq_len > lm.cfg.max_seq_len) {
++        fprintf(stderr, "[Attend] FATAL: %zu tokens exceed the model's context of %d\n", ids.size(),
++                lm.cfg.max_seq_len);
++        qw3lm_free(&lm);
++        return 1;
++    }
++    Qw3lmKvCache kv;
++    qw3lm_kv_init(&kv, cfg, lm.backend);
++    if (!qw3lm_kv_sets(&kv, 1)) {
++        qw3lm_kv_free(&kv);
++        qw3lm_free(&lm);
++        return 1;
++    }
++
++    LyricAttention out;
++    const bool     ok =
++        lyric_attention(&lm, &kv, ids, audio_from, span0, span1, heads, top_k, chunk, &out, [] { return false; });
++    qw3lm_kv_free(&kv);
++    qw3lm_free(&lm);
++    if (!ok) {
++        return 1;
++    }
++
++    const std::vector<size_t> shape = { heads.size(), (size_t) out.rows, (size_t) out.top_k };
++    if (!write_npy(index_path, "<i2", shape, out.index.data(), out.index.size() * sizeof(int16_t)) ||
++        !write_npy(weight_path, "<f4", shape, out.weight.data(), out.weight.size() * sizeof(float))) {
++        return 1;
++    }
++    fprintf(stderr, "[Attend] %zu tokens, %d reported, span %d..%d, %zu heads -> %s, %s\n", ids.size(), out.rows, span0,
++            span1, heads.size(), index_path, weight_path);
++    return 0;
++}

@@ -4,7 +4,7 @@ random YuE2 model, skipped when ``yue2`` is not installed)."""
 from __future__ import annotations
 
 import json
-import weakref
+import sys
 
 import numpy as np
 import pytest
@@ -252,64 +252,76 @@ def test_lyric_trace_reads_a_run_folder_and_compute_saves_lines(tiny_model, tmp_
     assert lyric_timing.load(tmp_path) == lines
 
 
-def write_gguf(model, path, quantized=False):
-    """``model``'s tensors in a GGUF file, under the checkpoint's names (as the converter
-    writes them); 2-D weights as Q8_0 when ``quantized``."""
+def write_gguf(model, path):
+    """``model`` as a backbone GGUF yue2.cpp loads: the checkpoint's tensor names and its
+    config JSON, as the converter writes them (float32 here; no tokenizer, ``yue-attend``
+    reads ids)."""
     gguf = pytest.importorskip("gguf")
-    from gguf.quants import quantize
 
     writer = gguf.GGUFWriter(str(path), "yue2")
+    writer.add_string("yue2.config_json", json.dumps(model.config.to_dict()))
     for name, tensor in model.state_dict().items():
-        values = tensor.detach().float().numpy()
-        if quantized and values.ndim == 2 and values.shape[-1] % 32 == 0:
-            kind = gguf.GGMLQuantizationType.Q8_0
-            writer.add_tensor(name, quantize(values, kind), raw_dtype=kind)
-        else:
-            writer.add_tensor(name, values)
+        if not name.endswith("latent_pos_embed.pe"):  # rebuilt at load, never stored
+            writer.add_tensor(name, tensor.detach().float().numpy())
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.write_tensors_to_file()
     writer.close()
 
 
-@pytest.mark.parametrize("quantized", [False, True])
-def test_gguf_lyric_model_reads_the_ar_layers_back(tiny_model, tmp_path, quantized):
+def yue_attend_pipe(backbone, tmp_path):
+    """A ``GgufPipeline`` around ``backbone``, or a skip when no ``yue-attend`` is installed
+    (``YUE2_GROOVE_YUE2CPP``; the yue2.cpp workflow runs these tests on its fresh build)."""
+    from yue2_groove import gguf_engine
+
+    directory = gguf_engine.binary_dir()
+    if directory is None or gguf_engine._binary(directory, "yue-attend") is None:
+        pytest.skip("no yue-attend (yue2.cpp with GROOVE's patches) installed")
+    pipe = object.__new__(gguf_engine.GgufPipeline)
+    pipe.backbone, pipe.model_dir, pipe.device = backbone, tmp_path, "gguf"
+    return pipe
+
+
+def test_yue_attend_matches_the_attention_pass(tiny_model, tmp_path):
     from yue2_groove import adapter
 
-    tiny_model.config.save_pretrained(tmp_path)
-    write_gguf(tiny_model, tmp_path / "backbone.gguf", quantized)
-    model = adapter.gguf_lyric_model(tmp_path / "backbone.gguf", tmp_path, 1, device="cpu")
-    names = set(model.model.state_dict())
-    assert len(model.model.layers) == 2
-    assert not any("nar_" in name for name in names)
-    for name, value in model.model.state_dict().items():
-        expected = tiny_model.model.state_dict()[name].to(value.dtype)
-        tolerance = 0.02 if quantized else 0.0
-        assert float((value - expected).abs().max()) <= tolerance * (
-            1 + float(expected.abs().max())
-        )
-
+    write_gguf(tiny_model, tmp_path / "backbone.gguf")
+    pipe = yue_attend_pipe(tmp_path / "backbone.gguf", tmp_path)
     ids = [151643] + list(range(100, 140)) + [151853 + c for c in range(60)]
-    span, audio_from, heads = (5, 30), 41, ((1, 3), (0, 1))
-    got = adapter.lyric_attention(model, ids, span, audio_from, heads, 4)
-    want = adapter.lyric_attention(
-        tiny_model.to(model.model.embed_tokens.weight.dtype), ids, span, audio_from, heads, 4
-    )
-    assert got[0].shape == want[0].shape
-    np.testing.assert_allclose(got[1], want[1], atol=0.05)
-    if quantized:  # the positions each frame attends to most: what the line times come from
-        assert (got[0][..., 0] == want[0][..., 0]).mean() >= 0.9
-    else:
-        np.testing.assert_array_equal(got[0], want[0])
-
-    # nothing but the caller holds the weights: dropping it frees them without a gc pass
-    gone = weakref.ref(model.model.embed_tokens.weight)
-    del model
-    assert gone() is None
+    span, audio_from, heads = (5, 30), 41, ((2, 3), (0, 1), (1, 0))
+    want = adapter.lyric_attention(tiny_model, ids, span, audio_from, heads, 4)
+    index, weight = pipe.lyric_attention(ids, span, audio_from, heads, 4)
+    assert index.dtype == np.int16 and weight.dtype == np.float16
+    assert index.shape == weight.shape == (3, 60, 4)
+    # identical on the CPU; a GPU's half-precision cache may swap two near-equal weights
+    assert (index == want[0]).mean() >= 0.98
+    np.testing.assert_allclose(weight, want[1], atol=2e-3)
+    assert pipe.device != "gguf"  # the backend read off the child's log, like a generation's
 
 
-def test_lyric_trace_with_the_gguf_engine(tiny_model, tmp_path, monkeypatch):
-    from yue2.protocol import ABC_END, ABC_START, EOD, MUSIC_START, SongRequest
+def test_yue_attend_reports_a_span_narrower_than_top_k(tiny_model, tmp_path):
+    write_gguf(tiny_model, tmp_path / "backbone.gguf")
+    pipe = yue_attend_pipe(tmp_path / "backbone.gguf", tmp_path)
+    ids = [151643] + list(range(100, 110)) + [151853 + c for c in range(5)]
+    index, weight = pipe.lyric_attention(ids, (3, 5), 11, ((1, 0),), 4)
+    assert index.shape == (1, 5, 4)
+    assert set(np.unique(index[..., :2])) <= {0, 1}
+    assert not index[..., 2:].any() and not weight[..., 2:].any()
+    np.testing.assert_allclose(weight[..., 0] >= weight[..., 1], True)
+
+
+def test_yue_attend_stops_when_cancelled(tiny_model, tmp_path):
+    write_gguf(tiny_model, tmp_path / "backbone.gguf")
+    pipe = yue_attend_pipe(tmp_path / "backbone.gguf", tmp_path)
+    ids = [151643] + list(range(100, 120)) + [151853 + c for c in range(10)]
+    with pytest.raises(InterruptedError):
+        pipe.lyric_attention(ids, (2, 10), 21, ((1, 0),), 4, lambda: True)
+    assert not list((tmp_path / ".work").iterdir())  # its scratch folder is gone
+
+
+def test_lyric_trace_with_the_gguf_engine_needs_no_torch(tmp_path, monkeypatch):
+    pytest.importorskip("yue2")
+    from yue2.protocol import ABC_END, ABC_START, CODEC_OFFSET, EOD, MUSIC_START, SongRequest
 
     from yue2_groove import adapter, gguf_engine, lyric_timing
 
@@ -319,24 +331,32 @@ def test_lyric_trace_with_the_gguf_engine(tiny_model, tmp_path, monkeypatch):
     (tmp_path / "request.json").write_text(json.dumps(request.to_dict()))
     np.save(tmp_path / "prefix.npy", np.asarray(prefix, np.int32))
     np.save(tmp_path / "semantic.npy", np.arange(40, dtype=np.int32))
-    tiny_model.config.save_pretrained(tmp_path)
-    write_gguf(tiny_model, tmp_path / "backbone.gguf")
     monkeypatch.setattr(adapter, "text_tokenizer", lambda model_dir: tokenizer)
-    built = []
-    real = adapter.gguf_lyric_model
+    heads = ((2, 3), (1, 0), (0, 1), (0, 0))
+    monkeypatch.setattr(lyric_timing, "HEADS", heads)
+    calls = []
 
-    def on_cpu(backbone, model_dir, last_layer):
-        built.append((backbone, model_dir, last_layer))
-        return real(backbone, model_dir, last_layer, device="cpu")
+    class Pipe(gguf_engine.GgufPipeline):
+        def __init__(self):  # what lyric_trace needs, nothing loaded
+            self.model_dir = tmp_path
 
-    monkeypatch.setattr(adapter, "gguf_lyric_model", on_cpu)
-    monkeypatch.setattr(lyric_timing, "HEADS", ((2, 3), (1, 0), (0, 1), (0, 0)))
-    pipe = object.__new__(gguf_engine.GgufPipeline)
-    pipe.backbone, pipe.model_dir = tmp_path / "backbone.gguf", tmp_path
+        def lyric_attention(self, ids, span, audio_from, heads, top_k, cancelled=None):
+            calls.append((ids, span, audio_from, heads, top_k))
+            frames = len(ids) - audio_from
+            index = np.zeros((len(heads), frames, top_k), np.int16)
+            index[:, 20:, 0] = len("[Verse]\nla la\n")  # "second line" from frame 20 on
+            weight = np.zeros_like(index, np.float16)
+            weight[..., 0] = 0.8
+            return index, weight
 
-    lines = lyric_timing.compute(pipe, tmp_path)
+    monkeypatch.setitem(sys.modules, "torch", None)  # what a missing torch looks like
+    lines = lyric_timing.compute(Pipe(), tmp_path)
 
-    assert built == [(tmp_path / "backbone.gguf", tmp_path, 2)]
+    lyrics_from = request.text().index("[Lyrics]\n") + len("[Lyrics]\n")
+    ((ids, span, audio_from, got_heads, top_k),) = calls
+    assert ids == prefix + [CODEC_OFFSET + t for t in range(40)]
+    assert span == (1 + lyrics_from, 1 + len(request.text()))  # a token per character, after EOD
+    assert (audio_from, got_heads, top_k) == (len(prefix), heads, lyric_timing.TOP_K)
     assert [line["text"] for line in lines] == ["la la", "second line"]
-    assert adapter.lyric_trace_engine(pipe) == "gguf"
+    assert adapter.lyric_trace_engine(Pipe()) == "gguf"
     assert json.loads((tmp_path / lyric_timing.FILE).read_text())["engine"] == "gguf"
