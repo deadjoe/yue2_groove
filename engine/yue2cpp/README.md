@@ -46,6 +46,22 @@ GROOVE always asks for `abm3`. `midpoint` is the fallback, in two cases:
 
 `YUE2_GROOVE_GGUF_SOLVER=midpoint` forces the old solver.
 
+**0003, lyric attention.** A new program, `yue-attend`, for lyric timing (`docs/LYRIC_TIMING.md`). It
+reads a finished song's token ids, runs the backbone over them teacher forced, and writes, for a few
+chosen attention heads, the lyric positions each audio frame looks at most and their weights (two
+`.npy` files). GROOVE turns those into line times exactly as it does for the PyTorch engine, so the
+GGUF engine times lyrics without PyTorch and without the checkpoint.
+
+- New files only: `src/lyric-attn.h` (the pass), `src/lyric-topk.h` (the per row selection, no GGML),
+  `tools/yue-attend.cpp`, `tests/test-lyric-topk.cpp`; the two `CMakeLists.txt` gain their entries.
+  `yue-synth` and every upstream file are untouched, so generation is byte for byte what it was.
+- The pass is `qw3lm_forward`'s arithmetic, in chunks of 512 query rows through one KV cache sized to
+  the song, stopping after the deepest layer asked for. The model's own attention keeps upstream's
+  flash path; only the chosen heads get an explicit softmax(QK^T), over the whole causal row, so the
+  weights are the model's own.
+- `tests/test-lyric-topk.cpp` runs in every build; on Linux the workflow also checks the packaged
+  binary against GROOVE's PyTorch pass on a tiny random model (`tests/test_lyric_timing.py`).
+
 The patches are offered under yue2.cpp's own license (MIT).
 
 ## Taking a newer yue2.cpp
@@ -60,7 +76,9 @@ The patches are offered under yue2.cpp's own license (MIT).
    To repair a patch, apply it with `git apply --3way`, resolve, and write the result back with
    `git diff`. Raise `YUE2CPP_PATCHES` whenever a patch changes.
 2. Build it (`cmake -S /tmp/yue2cpp -B /tmp/yue2cpp/build && cmake --build /tmp/yue2cpp/build`) and
-   run `/tmp/yue2cpp/build/test-ode`.
+   run `/tmp/yue2cpp/build/test-ode` and `/tmp/yue2cpp/build/test-lyric-topk`, then the lyric pass
+   against PyTorch: `YUE2_GROOVE_YUE2CPP=/tmp/yue2cpp/build .venv/bin/python -m pytest
+   tests/test_lyric_timing.py -k yue_attend`.
 3. Check the solver against real songs, with `YUE2_GROOVE_YUE2CPP` pointing at the build and
    `YUE2_GROOVE_GGUF` at the GGUF files:
 
@@ -72,7 +90,8 @@ The patches are offered under yue2.cpp's own license (MIT).
    `--tokens` files mean nothing changed. If they differ, that is allowed (any rounding change forks
    the sampling), but listen to a few songs before shipping.
 5. Read upstream's log for changes to the request fields, the log lines `gguf_engine.parse_line`
-   reads, and the third-party code in the binaries (`vendor/yue2cpp_licenses`).
+   reads, `qw3lm_forward` (which `src/lyric-attn.h` follows step for step), and the third-party code
+   in the binaries (`vendor/yue2cpp_licenses`).
 6. Set `PIN` and `gguf_engine.YUE2CPP_PIN`, push, and let the workflow build the three platforms.
 
 If upstream adopts a solver like this one, drop the patch and map `gguf_engine.solver()` to theirs.

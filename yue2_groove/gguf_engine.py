@@ -60,11 +60,11 @@ from . import config
 # The yue2.cpp build this engine is written against (request JSON fields, CLI flags, log lines
 # parsed below): an upstream commit and the set of GROOVE's patches on it.  The CI workflow
 # builds what engine/yue2cpp/PIN names; bump both together.
-YUE2CPP_PIN = "dda3571-g1"
+YUE2CPP_PIN = "dda3571-g2"
 # The release whose workflow first attached that build: installs fall back to it when the release
 # they ask for lacks the files (still building, or a platform's build did not run) and the API that
 # would find another one is out of reach (its anonymous limit is low).  Bump it with the pin.
-YUE2CPP_RELEASE = "v1.0.21"
+YUE2CPP_RELEASE = "v1.0.25"
 YUE2CPP_REPO = "https://github.com/ServeurpersoCom/yue2.cpp"
 
 QUANTS = ("Q8_0", "Q6_K", "Q5_K_M", "BF16")
@@ -75,12 +75,12 @@ CODEC_OFFSET = 151853
 SAMPLE_RATE = 48000
 FRAME_RATE = 25  # semantic tokens per second of audio
 
-BINARIES = ("yue-synth", "yue-plan", "neural-codec", "quantize")
+BINARIES = ("yue-synth", "yue-plan", "yue-attend", "neural-codec", "quantize")
 
 INSTALL_HINT = (
     "yue2.cpp binaries not found. Download the yue2cpp-<platform> asset of this release "
     "(github.com/deadjoe/yue2_groove/releases) into <repo>/bin/yue2cpp, or set "
-    "YUE2_GROOVE_YUE2CPP to a directory holding yue-synth / yue-plan / neural-codec / "
+    "YUE2_GROOVE_YUE2CPP to a directory holding yue-synth / yue-plan / yue-attend / neural-codec / "
     f"quantize (built from {YUE2CPP_REPO} with engine/yue2cpp, {YUE2CPP_PIN})."
 )
 
@@ -145,7 +145,7 @@ def _banner(path: Path | None = None) -> str:
 
 
 def engine_version(path: Path | None = None) -> str:
-    """What the installed ``yue-synth`` says it is (``dda3571-g1 (2026-12-16)``), or ``""``.
+    """What the installed ``yue-synth`` says it is (``dda3571-g2 (2026-12-31)``), or ``""``.
 
     The binaries print their commit on the usage banner; the run records this next to the
     pin the app was written against, so an archive never claims a version it did not run.
@@ -1373,6 +1373,50 @@ class GgufPipeline:
         if on_progress is not None:
             on_progress(1, 1)
         return audio
+
+    def lyric_attention(self, ids, span, audio_from, heads, top_k, cancelled=None):
+        """``adapter.lyric_attention`` on this engine: ``yue-attend`` runs the backbone over
+        ``ids`` teacher forced and reports, for each ``(layer, head)`` and each position from
+        ``audio_from`` on, the ``top_k`` positions of ``span`` it attends to most (relative to
+        ``span[0]``) and their weights: ``(int16, float16)`` arrays ``[heads, frames, top_k]``.
+
+        One child process, like a generation: the KV cache is sized to the song, so a song
+        that was generated fits again; nothing stays resident afterwards."""
+        frames = len(ids) - audio_from
+        with self._workdir() as work:
+            np.asarray(ids, dtype="<i4").tofile(work / "ids.bin")
+            argv = [
+                str(binary("yue-attend")),
+                "--model",
+                child_path(self.backbone),
+                "--ids",
+                child_path(work / "ids.bin"),
+                "--audio-from",
+                str(audio_from),
+                "--span-start",
+                str(span[0]),
+                "--span-end",
+                str(span[1]),
+                "--heads",
+                ",".join(f"{layer}:{head}" for layer, head in heads),
+                "--top-k",
+                str(top_k),
+                "--out-index",
+                child_path(work / "index.npy"),
+                "--out-weight",
+                child_path(work / "weight.npy"),
+            ]
+            log = run_child(argv, cancelled=cancelled)
+            if log.backend:
+                self.device = log.backend
+            index = np.load(work / "index.npy")
+            weight = np.load(work / "weight.npy")
+        shape = (len(heads), frames, top_k)
+        if index.shape != shape or weight.shape != shape or index.dtype != np.int16:
+            raise RuntimeError(
+                f"yue-attend wrote {index.dtype}{index.shape} / {weight.shape}, expected int16{shape}"
+            )
+        return index, weight.astype(np.float16)
 
     def close(self) -> None:
         return None

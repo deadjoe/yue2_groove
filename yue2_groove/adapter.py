@@ -437,9 +437,9 @@ def lyric_trace(pipe, run_dir, *, cancelled=None):
     (``request.json``, ``prefix.npy``, ``semantic.npy``): one teacher-forced pass of the
     AR model over the song's own tokens.  Returns a ``lyric_timing.Trace``.
 
-    With the GGUF engine the pass runs in PyTorch on the AR layers read back from the
-    engine's own backbone file (:func:`gguf_lyric_model`): yue2.cpp cannot report attention,
-    and the PyTorch checkpoint need not be on disk."""
+    The PyTorch engine runs the pass in :func:`lyric_attention`; the GGUF engine runs the
+    same arithmetic in yue2.cpp (``GgufPipeline.lyric_attention``, GROOVE's ``yue-attend``)
+    on its own backbone file, so neither PyTorch nor the checkpoint is needed for it."""
     import json
     import unicodedata
 
@@ -469,96 +469,15 @@ def lyric_trace(pipe, run_dir, *, cancelled=None):
         )
     span = (1 + lyric[0], 1 + lyric[-1] + 1)  # positions in the sequence (after EOD)
     ids = prefix + [CODEC_OFFSET + t for t in semantic]
-    last_layer = max(layer for layer, _ in lyric_timing.HEADS)
-    model = (
-        gguf_lyric_model(pipe.backbone, pipe.model_dir, last_layer) if gguf else pipe._load_model()
+    attend = (
+        pipe.lyric_attention if gguf else functools.partial(lyric_attention, pipe._load_model())
     )
-    try:
-        index, weight = lyric_attention(
-            model, ids, span, len(prefix), lyric_timing.HEADS, lyric_timing.TOP_K, cancelled
-        )
-    finally:
-        if gguf:  # nothing stays resident with the GGUF engine: give the memory back
-            device = next(model.parameters()).device
-            del model
-            _empty_cache(device)
+    index, weight = attend(
+        ids, span, len(prefix), lyric_timing.HEADS, lyric_timing.TOP_K, cancelled
+    )
     return lyric_timing.Trace(
         text, lyrics_from, np.asarray([starts[i] for i in lyric], np.int64), index, weight
     )
-
-
-def gguf_lyric_model(backbone_file, model_dir, last_layer: int, device=None):
-    """The AR layers ``0..last_layer`` of a GGUF backbone as a PyTorch module for
-    :func:`lyric_attention` (``.model`` holds them, ``.config`` the checkpoint's config).
-
-    The GGUF backbone carries the checkpoint's own tensor names, so each AR tensor is
-    dequantized (Q8_0 → bfloat16) into upstream's ``Backbone``; the NAR tower, the head
-    and the layers past ``last_layer`` are never read.  Line times from a Q8_0 backbone
-    match the BF16 checkpoint's (M1 Max, two songs, 69 lines: 68 identical, one 0.28 s
-    apart)."""
-    import gguf  # pyright: ignore[reportMissingImports] — the optional [gguf] extra
-    import numpy as np
-    import torch
-    from gguf.quants import dequantize  # pyright: ignore[reportMissingImports]
-    from yue2.modeling_yue2 import Backbone, YuE2Config
-
-    config = YuE2Config.from_pretrained(str(model_dir), local_files_only=True)
-    if device is None:
-        device = (
-            "cuda"
-            if torch.cuda.is_available()
-            else "mps"
-            if torch.backends.mps.is_available()
-            else "cpu"
-        )
-    with torch.device("meta"):
-        backbone = Backbone(config)
-    del backbone.layers[last_layer + 1 :], backbone.norm
-    for layer in backbone.layers:
-        for name in [n for n, _ in layer.named_children() if n.startswith("nar_")]:
-            delattr(layer, name)
-    wanted = {f"model.{name}" for name in backbone.state_dict()}
-    weights = {}
-    for tensor in gguf.GGUFReader(str(backbone_file)).tensors:
-        if tensor.name not in wanted:
-            continue
-        values = dequantize(tensor.data, tensor.tensor_type)
-        shape = tuple(reversed([int(n) for n in tensor.shape]))  # GGUF lists dims fastest first
-        weights[tensor.name[len("model.") :]] = torch.from_numpy(
-            np.array(values, dtype=np.float32).reshape(shape)
-        ).to(device=device, dtype=torch.bfloat16)
-    missing = sorted(f"model.{name}" for name in backbone.state_dict() if name not in weights)
-    if missing:
-        raise RuntimeError(f"The GGUF backbone lacks {missing[0]} (and {len(missing) - 1} more).")
-    backbone.load_state_dict(weights, assign=True)
-
-    return _lyric_model_class()(backbone, config).eval()
-
-
-@functools.cache
-def _lyric_model_class():
-    import torch
-
-    class LyricModel(torch.nn.Module):
-        """``.model`` and ``.config`` as :func:`lyric_attention` expects.  Given its parts as
-        arguments, not closing over them, so dropping the last reference frees the weights at
-        once instead of when the cycle collector runs."""
-
-        def __init__(self, backbone, config):
-            super().__init__()
-            self.model = backbone
-            self.config = config
-
-    return LyricModel
-
-
-def _empty_cache(device) -> None:
-    import torch
-
-    if device.type == "mps":
-        torch.mps.empty_cache()
-    elif device.type == "cuda":
-        torch.cuda.empty_cache()
 
 
 def _token_char_starts(tokenizer, ids, text) -> list[int]:

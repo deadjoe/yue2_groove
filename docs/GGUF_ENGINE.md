@@ -212,8 +212,9 @@ used to borrow, `yue2.pipeline.SymbolicPlan`, lives in a module that imports tor
 torch is missing, `adapter.symbolic_plan` returns `adapter.TextPlan`, which saves the same five
 files with the same bytes (`tests/test_contract.py` compares them with upstream's), so the run
 still loads with `SymbolicPlan.load` wherever torch is installed. An app that runs only this
-engine — Aulo on Windows — can therefore leave PyTorch and transformers out. Converting
-checkpoints to GGUF, lyric timing, the web UI and the PyTorch engine still need torch.
+engine — Aulo — can therefore leave PyTorch and transformers out. Lyric timing runs in yue2.cpp
+too (`yue-attend`, [LYRIC_TIMING.md](LYRIC_TIMING.md)). Converting checkpoints to GGUF, the web
+UI and the PyTorch engine still need torch.
 
 ## 4. What it is not
 

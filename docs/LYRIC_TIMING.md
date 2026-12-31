@@ -39,12 +39,12 @@ On an M-series Mac (MPS) the pass takes about 9-28 s per song.
 
 ## Limits
 
-* The pass always runs in PyTorch.  yue2.cpp computes attention with
-  `ggml_flash_attn_ext`, which never forms the probabilities, so for a GGUF engine run
-  `adapter.gguf_lyric_model` reads the AR layers back from the engine's own backbone file
-  (Q8_0 dequantized to bfloat16; the PyTorch checkpoint need not be on disk) and the
-  record says `"engine": "gguf"`.  On an M1 Max, two songs (69 lines) came out the same
-  as from the BF16 checkpoint except one line 0.28 s apart; with the layers rebuilt each
-  time it takes 12-14 s per song. Under a 16 GB Mac's MPS limit (8.53 GiB, simulated) a
-  six-minute song (9 000 tokens, 59 lines) took 25 s with 3.7 GiB on the GPU.
+* With the GGUF engine the pass runs in yue2.cpp: `yue-attend` (GROOVE's patch 0003,
+  `engine/yue2cpp/README.md`) does the same arithmetic on the engine's own backbone file, so
+  lyric timing needs neither PyTorch nor the checkpoint, and the record says
+  `"engine": "gguf"`. yue2.cpp's own attention (`ggml_flash_attn_ext`) never forms the
+  probabilities, so only the four heads get an explicit softmax over their whole causal row.
+  On a tiny random model the positions and weights equal the PyTorch pass's; on the real Q8_0
+  backbone they sit closer to a float32 PyTorch reference than the earlier route did (the same
+  layers dequantized to bfloat16 and run in PyTorch, which until 1.0.25 timed GGUF songs).
 * The heads were found on YuE2-3B (`yue2-v0.1.6`); another checkpoint may need others.
