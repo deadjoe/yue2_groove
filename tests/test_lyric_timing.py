@@ -299,6 +299,22 @@ def test_yue_attend_matches_the_attention_pass(tiny_model, tmp_path):
     assert pipe.device != "gguf"  # the backend read off the child's log, like a generation's
 
 
+def test_yue_attend_with_lyrics_longer_than_one_chunk(tiny_model, tmp_path):
+    # yue-attend reads 512 query rows at a time: here the lyrics end past the first chunk
+    # (and past its 256-padded window), like any song with long lyrics
+    from yue2_groove import adapter
+
+    write_gguf(tiny_model, tmp_path / "backbone.gguf")
+    pipe = yue_attend_pipe(tmp_path / "backbone.gguf", tmp_path)
+    ids = [151643] + [100 + i % 900 for i in range(700)] + [151853 + c for c in range(40)]
+    span, audio_from, heads = (5, 690), 701, ((2, 3), (0, 1))
+    want = adapter.lyric_attention(tiny_model, ids, span, audio_from, heads, 4)
+    index, weight = pipe.lyric_attention(ids, span, audio_from, heads, 4)
+    assert index.shape == (2, 40, 4)
+    assert (index == want[0]).mean() >= 0.98
+    np.testing.assert_allclose(weight, want[1], atol=2e-3)
+
+
 def test_yue_attend_reports_a_span_narrower_than_top_k(tiny_model, tmp_path):
     write_gguf(tiny_model, tmp_path / "backbone.gguf")
     pipe = yue_attend_pipe(tmp_path / "backbone.gguf", tmp_path)

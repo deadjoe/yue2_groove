@@ -15,10 +15,10 @@ index 7a2ea75..d81627b 100644
  target_link_libraries(yue-transcribe PRIVATE yyjson)
 diff --git a/src/lyric-attn.h b/src/lyric-attn.h
 new file mode 100644
-index 0000000..335c95c
+index 0000000..b4a1f1e
 --- /dev/null
 +++ b/src/lyric-attn.h
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,249 @@
 +// lyric-attn.h : where chosen attention heads of the AR backbone look in a span
 +//
 +// GROOVE patch (engine/yue2cpp, 0003). A teacher forced pass over a finished song's
@@ -57,7 +57,9 @@ index 0000000..335c95c
 +};
 +
 +// One chunk [r0, r1) of the pass: writes the chunk's K/V of layers 0..last_layer
-+// into set 0 and returns, per chosen head, the [width, r1 - r0] span weights.
++// into set 0 and, when probe is set, returns per chosen head the [width, r1 - r0]
++// span weights. Only a chunk that reaches past the span may probe: the causal
++// window of an earlier one (r1 rounded up to 256) can end inside the span.
 +static bool lyric_attn_chunk(Qwen3LM *                         m,
 +                             Qw3lmKvCache *                    kv,
 +                             const int *                       ids,
@@ -67,6 +69,7 @@ index 0000000..335c95c
 +                             int                               span1,
 +                             const std::vector<LyricHead> &    heads,
 +                             int                               last_layer,
++                             bool                              probe,
 +                             std::vector<std::vector<float>> * probs) {
 +    if (m->batch_graph.graph.sched_allocated) {
 +        static_graph_release(&m->batch_graph.graph, m->sched);
@@ -79,9 +82,9 @@ index 0000000..335c95c
 +    const int             S      = r1 - r0;
 +    const int             width  = span1 - span0;
 +    const int             kv_len = r1;
-+    if (kv->pos[0] != r0 || kv_len > kv->cfg.max_seq_len) {
-+        fprintf(stderr, "[Lyric] FATAL: chunk %d..%d does not follow the cache (at %d, size %d)\n", r0, r1, kv->pos[0],
-+                kv->cfg.max_seq_len);
++    if (kv->pos[0] != r0 || kv_len > kv->cfg.max_seq_len || (probe && span1 > r1)) {
++        fprintf(stderr, "[Lyric] FATAL: chunk %d..%d does not fit (cache at %d of %d, span to %d)\n", r0, r1,
++                kv->pos[0], kv->cfg.max_seq_len, span1);
 +        return false;
 +    }
 +    const int kv_pad_raw = (int) GGML_PAD(kv_len, 256);
@@ -130,7 +133,7 @@ index 0000000..335c95c
 +
 +        // The chosen heads of this layer: the same scores, the same mask and scale,
 +        // a softmax over the whole causal row, then the span's columns
-+        for (size_t n = 0; n < heads.size(); n++) {
++        for (size_t n = 0; n < heads.size() && probe; n++) {
 +            if (heads[n].layer != l) {
 +                continue;
 +            }
@@ -196,7 +199,7 @@ index 0000000..335c95c
 +        return false;
 +    }
 +    probs->assign(heads.size(), {});
-+    for (size_t n = 0; n < heads.size(); n++) {
++    for (size_t n = 0; n < heads.size() && probe; n++) {
 +        (*probs)[n].resize((size_t) width * S);
 +        ggml_backend_tensor_get(outs[n], (*probs)[n].data(), 0, (*probs)[n].size() * sizeof(float));
 +    }
@@ -251,7 +254,7 @@ index 0000000..335c95c
 +            return false;
 +        }
 +        const int r1 = std::min(n_ids, r0 + chunk);
-+        if (!lyric_attn_chunk(m, kv, ids.data(), r0, r1, span0, span1, heads, last_layer, &probs)) {
++        if (!lyric_attn_chunk(m, kv, ids.data(), r0, r1, span0, span1, heads, last_layer, r1 > audio_from, &probs)) {
 +            return false;
 +        }
 +        for (int r = std::max(r0, audio_from); r < r1; r++) {
