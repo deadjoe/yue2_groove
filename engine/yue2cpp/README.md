@@ -11,7 +11,7 @@ upstream, and what is ours is visible here.
 | `apply.sh` | puts the patches on a checkout; changes nothing unless all of them apply |
 
 `.github/workflows/yue2cpp.yml` builds exactly this. The binaries report `<commit>-<patch set>`
-(`dda3571-g1`), the release assets carry the same name, and `gguf_engine.YUE2CPP_PIN` must match it
+(`dda3571-g3`), the release assets carry the same name, and `gguf_engine.YUE2CPP_PIN` must match it
 (a test checks). On a pin bump, also set `gguf_engine.YUE2CPP_RELEASE` and the Dockerfile's
 `YUE2CPP_RELEASE` to the first release that carries the new files (a test keeps those two equal).
 
@@ -62,6 +62,28 @@ GGUF engine times lyrics without PyTorch and without the checkpoint.
 - `tests/test-lyric-topk.cpp` runs in every build; on Linux the workflow also checks the packaged
   binary against GROOVE's PyTorch pass on a tiny random model (`tests/test_lyric_timing.py`).
 
+**0004, one cache for the acoustic stage.** yue2.cpp renders a song's acoustic stage in chunks of
+`(context - prefix - 3) / 2` frames and joins them as they are, each chunk seeing only its own codes.
+At the full 24 576 context one chunk holds more than seven minutes, so a song is one chunk. Under the
+8 GB cards' 12 288 cap the join falls about three minutes in, and can be heard there (issue #36).
+The semantic stage needs two cache sets under guidance, the acoustic stage only one, so the patch
+lets the acoustic stage use one longer set: `--acoustic-max-seq N` (`acoustic_max_seq` in
+`Pipeline::Params`).
+
+- New files: `src/acoustic-context.h` (the regrow) and `tests/test-acoustic-context.cpp`.
+  `src/pipeline.h` gains the include, the parameter and one call before the acoustic chunks;
+  `tools/yue-synth.cpp` gains the flag.
+- For one song at a time, after the semantic stage, the cache is freed and allocated again as one
+  set of just the rows the song needs (padded to 256, at most `N`); the sealed prompt and codes of
+  set 0 are carried over through host memory, so nothing is computed again. At the end of the
+  request the cache is freed and `max_seq` restored. A song longer than `N` allows is still chunked.
+- The default, 0, changes nothing: without the flag the engine behaves as upstream's, byte for byte.
+- GROOVE passes `--acoustic-max-seq` (twice the cap, the full context at most) only when it caps the
+  context, which is the same memory the two capped sets took. `config.json` records it
+  (`acoustic_max_seq`).
+- `tests/test-acoustic-context.cpp` (CPU backend, no model) checks the carried rows, the size, the
+  cap, the refusal and the restore, in every build on every platform.
+
 The patches are offered under yue2.cpp's own license (MIT).
 
 ## Taking a newer yue2.cpp
@@ -76,7 +98,8 @@ The patches are offered under yue2.cpp's own license (MIT).
    To repair a patch, apply it with `git apply --3way`, resolve, and write the result back with
    `git diff`. Raise `YUE2CPP_PATCHES` whenever a patch changes.
 2. Build it (`cmake -S /tmp/yue2cpp -B /tmp/yue2cpp/build && cmake --build /tmp/yue2cpp/build`) and
-   run `/tmp/yue2cpp/build/test-ode` and `/tmp/yue2cpp/build/test-lyric-topk`, then the lyric pass
+   run `/tmp/yue2cpp/build/test-ode`, `/tmp/yue2cpp/build/test-lyric-topk` and
+   `/tmp/yue2cpp/build/test-acoustic-context`, then the lyric pass
    against PyTorch: `YUE2_GROOVE_YUE2CPP=/tmp/yue2cpp/build .venv/bin/python -m pytest
    tests/test_lyric_timing.py -k yue_attend`.
 3. Check the solver against real songs, with `YUE2_GROOVE_YUE2CPP` pointing at the build and
@@ -90,7 +113,9 @@ The patches are offered under yue2.cpp's own license (MIT).
    `--tokens` files mean nothing changed. If they differ, that is allowed (any rounding change forks
    the sampling), but listen to a few songs before shipping.
 5. Read upstream's log for changes to the request fields, the log lines `gguf_engine.parse_line`
-   reads, `qw3lm_forward` (which `src/lyric-attn.h` follows step for step), and the third-party code
+   reads, `qw3lm_forward` (which `src/lyric-attn.h` follows step for step), the KV cache layout and
+   the acoustic chunking in `src/pipeline.h` (which `src/acoustic-context.h` relies on), and the
+   third-party code
    in the binaries (`vendor/yue2cpp_licenses`).
 6. Set `PIN` and `gguf_engine.YUE2CPP_PIN`, push, and let the workflow build the three platforms.
 

@@ -1227,6 +1227,55 @@ def test_small_cards_get_the_context_cap_by_default(monkeypatch):
     assert gguf_engine.effective_max_seq(8)[0] == 9000
 
 
+def test_a_capped_context_gives_the_acoustic_stage_one_longer_cache(monkeypatch):
+    """Issue #36: under the cap the acoustic stage was cut into chunks, the join audible ~3 min
+    into a song. Patch 0004 lets it use one set of twice the cap (the full context at most)."""
+    banner = "Usage:\n  --max-seq <N>\n  --acoustic-max-seq <N> One song's synthesis ...\n"
+    monkeypatch.setattr(gguf_engine, "_banner", lambda path=None: banner)
+    assert gguf_engine.acoustic_max_seq(12288) == 24576  # the 8 GB default: one chunk again
+    assert gguf_engine.acoustic_max_seq(9000) == 18000
+    assert gguf_engine.acoustic_max_seq(20000) == gguf_engine.CONTEXT  # never past the model
+    assert gguf_engine.acoustic_max_seq(None) is None  # no cap, nothing to lift
+    # an older or unpatched build does not know the flag: nothing is passed
+    monkeypatch.setattr(gguf_engine, "_banner", lambda path=None: "Usage:\n  --max-seq <N>\n")
+    assert gguf_engine.acoustic_max_seq(12288) is None
+
+
+def test_generate_under_a_cap_passes_the_acoustic_cache(tmp_path, monkeypatch, model_dir):
+    seen = {}
+    stub = SYNTH_STUB.replace(
+        "frames = 50",
+        "frames = 50\n    print('[test] argv ' + ' '.join(sys.argv[1:]), file=sys.stderr)",
+    )
+    patch_binaries(monkeypatch, {"yue-synth": write_stub(tmp_path, "yue-synth", stub)})
+    real_parse = gguf_engine.parse_line
+
+    def spy(line, log, **kw):
+        if line.startswith("[test] argv"):
+            seen["argv"] = line.split()[2:]
+        return real_parse(line, log, **kw)
+
+    monkeypatch.setattr(gguf_engine, "parse_line", spy)
+    pipe = make_pipe(tmp_path, model_dir)
+    pipe.max_seq, pipe.acoustic_max_seq = 12288, 24576
+    request = adapter.song_request(style="pop", lyrics="[Verse]\nla la la", cot="full", seed=1)
+    song = adapter.generate(pipe, request, abc_sampling=sampling(), semantic_sampling=sampling())
+    argv = seen["argv"]
+    assert argv[argv.index("--max-seq") + 1] == "12288"
+    assert argv[argv.index("--acoustic-max-seq") + 1] == "24576"
+    assert song.config["acoustic_max_seq"] == 24576
+    # no cap (a large card, a Mac): upstream's behaviour, no flag, nothing recorded
+    pipe.max_seq = None
+    song = adapter.generate(pipe, request, abc_sampling=sampling(), semantic_sampling=sampling())
+    assert "--acoustic-max-seq" not in seen["argv"] and "--max-seq" not in seen["argv"]
+    assert song.config["acoustic_max_seq"] is None
+    # a capped run on a build without the flag: the cap alone, as before
+    pipe.max_seq, pipe.acoustic_max_seq = 12288, None
+    song = adapter.generate(pipe, request, abc_sampling=sampling(), semantic_sampling=sampling())
+    assert "--acoustic-max-seq" not in seen["argv"] and "--max-seq" in seen["argv"]
+    assert song.config["acoustic_max_seq"] is None
+
+
 def test_semantic_budget_is_derived_from_the_cap(model_dir):
     """yue2.cpp refuses prefix + budget beyond its cache: the budget is trimmed up front, from
     the exact prefix for an external score and the worst case for a model-written one."""

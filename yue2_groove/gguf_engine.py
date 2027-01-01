@@ -60,11 +60,11 @@ from . import config
 # The yue2.cpp build this engine is written against (request JSON fields, CLI flags, log lines
 # parsed below): an upstream commit and the set of GROOVE's patches on it.  The CI workflow
 # builds what engine/yue2cpp/PIN names; bump both together.
-YUE2CPP_PIN = "dda3571-g2"
+YUE2CPP_PIN = "dda3571-g3"
 # The release whose workflow first attached that build: installs fall back to it when the release
 # they ask for lacks the files (still building, or a platform's build did not run) and the API that
 # would find another one is out of reach (its anonymous limit is low).  Bump it with the pin.
-YUE2CPP_RELEASE = "v1.0.25"
+YUE2CPP_RELEASE = "v1.0.26"
 YUE2CPP_REPO = "https://github.com/ServeurpersoCom/yue2.cpp"
 
 QUANTS = ("Q8_0", "Q6_K", "Q5_K_M", "BF16")
@@ -248,6 +248,22 @@ def effective_max_seq(card_gb: int | None) -> tuple[int | None, str]:
             f"max_seq={SMALL_CARD_MAX_SEQ} ({card_gb} GB card: context capped)",
         )
     return None, ""
+
+
+def acoustic_max_seq(cap: int | None, path: Path | None = None) -> int | None:
+    """``--acoustic-max-seq`` for a capped context: the one cache set the acoustic stage may grow
+    to, or None.
+
+    yue2.cpp renders the acoustic stage in chunks of ``(context - prefix - 3) / 2`` frames, joined
+    as they are: under a 12 288 cap the join falls about three minutes into a song, and can be
+    heard there (issue #36).  The semantic stage needs two cache sets under guidance, the acoustic
+    stage one, so the acoustic stage gets ``2 * cap`` rows (the full context at most) in the same
+    memory the two capped sets took, and a song renders in one chunk as on a large card.
+    GROOVE's patch 0004 (engine/yue2cpp) adds the flag; an older build, None.
+    """
+    if not cap or "--acoustic-max-seq" not in _banner(path):
+        return None
+    return min(2 * int(cap), CONTEXT)
 
 
 def semantic_budget(
@@ -986,6 +1002,7 @@ class GgufPipeline:
     vae_core_frames: int | None = None
     max_seq: int | None = None
     max_seq_reason: str = ""
+    acoustic_max_seq: int | None = None  # the acoustic stage's one longer cache (patch 0004)
     device: str = "gguf"  # replaced by the child's backend name (MTL0 / CUDA0 / …) after a run
     weights: dict = field(default_factory=dict)
     version: str = ""  # what the binary reports; compare with YUE2CPP_PIN
@@ -1055,6 +1072,7 @@ class GgufPipeline:
             vae_core_frames=vae_core_frames,
             max_seq=cap,
             max_seq_reason=reason,
+            acoustic_max_seq=acoustic_max_seq(cap, synth),
             weights=weights,
             version=version,
             binary_sha256=sha256_file(synth, cache=False),
@@ -1101,6 +1119,8 @@ class GgufPipeline:
 
     def _synth_flags(self) -> list[str]:
         flags = self._common_flags()
+        if self.max_seq and self.acoustic_max_seq:
+            flags += ["--acoustic-max-seq", str(self.acoustic_max_seq)]
         if self.vae_core_frames:
             flags += ["--vae-core", str(self.vae_core_frames)]
         return flags
@@ -1136,6 +1156,7 @@ class GgufPipeline:
             "memory_budget_gib": None,
             "max_seq": self.max_seq,
             "max_seq_reason": self.max_seq_reason or None,
+            "acoustic_max_seq": self.acoustic_max_seq if self.max_seq else None,
             "semantic_budget_cap": self._budget_note,
             "offload_ar": False,
             "engine": {
