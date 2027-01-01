@@ -466,3 +466,18 @@ def test_cover_source_audio_has_the_zoom_out_button() -> None:
     assert hosts and "'bb-cover-audio'" in hosts.group(1)
     # the row it joins: Gradio's own trim buttons, in both modes of the player
     assert "name === 'Trim' || name === 'Trim audio to selection'" in script
+
+
+def test_gradios_status_name_warning_is_not_shown() -> None:
+    """Issue #36: every queued request printed Starlette's deprecation of the 422 name."""
+    import warnings
+
+    starlette_status = pytest.importorskip("starlette.status")
+    from yue2_groove.webui import cli
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        cli._quiet_known_warnings()
+        assert starlette_status.HTTP_422_UNPROCESSABLE_ENTITY == 422
+        warnings.warn("something else", DeprecationWarning, stacklevel=1)
+    assert [str(w.message) for w in caught] == ["something else"]

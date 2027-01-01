@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import threading
+import warnings
 from pathlib import Path
 
 from .. import config, sheetsage_adapter
@@ -27,12 +28,21 @@ def _configure_logging() -> None:
     log.propagate = False
 
 
+def _quiet_known_warnings() -> None:
+    """Gradio reads a status name newer Starlette calls deprecated, once per queued request:
+    a line in the console for every click (issue #36). Harmless, so it is not shown."""
+    warnings.filterwarnings(
+        "ignore", message=r"'HTTP_422_UNPROCESSABLE_ENTITY' is deprecated", category=Warning
+    )
+
+
 def main():
     # .env must be loaded before the CLI defaults below are resolved and before
     # PyTorch initialises the MPS allocator, so the watermark guard applies here
     # too (serve.sh sources it, a direct `python -m yue2_groove` did not).
     config.load_env()
     _configure_logging()
+    _quiet_known_warnings()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7860)
