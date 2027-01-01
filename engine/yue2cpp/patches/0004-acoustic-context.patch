@@ -1,0 +1,357 @@
+diff --git a/src/acoustic-context.h b/src/acoustic-context.h
+new file mode 100644
+index 0000000..cdd97f1
+--- /dev/null
++++ b/src/acoustic-context.h
+@@ -0,0 +1,99 @@
++#pragma once
++// GROOVE patch 0004: one song synthesizes in a single, longer cache.
++//
++// The acoustic stage renders a song in chunks of (context - prefix - 3) / 2
++// frames. Each chunk sees only its own codes, and the chunks are joined as
++// they are. At the model's full context (24576 rows) a chunk holds more than
++// seven minutes, so a join is rare. A capped cache (max_seq, for small cards)
++// moves it into ordinary songs, about three minutes in, where it is heard: the
++// sound changes at the cut and takes some seconds to settle.
++//
++// The semantic stage needs two sets under guidance, but the synthesis of one
++// song needs one, so that one can be longer in the same memory.
++// acoustic_max_seq says how long it may be; 0 keeps max_seq, upstream's
++// behaviour. The cache grows only as far as the song needs, carries over the
++// rows the semantic stage wrote (so nothing is prefilled again), and goes back
++// to max_seq when the request ends. A song longer than the limit is still
++// chunked, in the longer cache.
++
++#include "qwen3-lm.h"
++
++#include <cstdint>
++#include <cstdio>
++#include <vector>
++
++// Puts the cache back to max_seq when the request ends, whichever way it ends
++struct AcousticContext {
++    Qw3lmKvCache * kv    = nullptr;
++    int            saved = 0;  // max_seq to restore, 0 while the cache kept its size
++
++    ~AcousticContext() {
++        if (kv && saved > 0) {
++            qw3lm_kv_free(kv);
++            kv->cfg.max_seq_len = saved;
++        }
++    }
++};
++
++// Rows one song needs to synthesize in one chunk: (context - prefix - 3) / 2
++// frames must cover all of it
++static int acoustic_context_rows(int prefix, int frames) {
++    return prefix + 2 * frames + 3;
++}
++
++// Grows the cache to one set of up to `limit` rows (acoustic_max_seq), as far
++// as `needed`. The first `carry` rows of set 0 (the sealed sequence of a
++// generated song, none for a replay) keep their values and position.
++static bool acoustic_context_grow(AcousticContext * scope, Qw3lmKvCache * kv, int limit, int needed, int carry) {
++    const int current = kv->cfg.max_seq_len;
++    if (limit <= current || needed <= current) {
++        return true;
++    }
++    int target = (int) GGML_PAD(needed, 256);
++    if (target > limit) {
++        target = limit;
++    }
++    if (carry > 0 && (kv->n_sets < 1 || kv->pos[0] < carry || carry > target)) {
++        fprintf(stderr, "[NAR] FATAL: %d rows to carry over, set 0 holds %d of %d\n", carry,
++                kv->n_sets > 0 ? kv->pos[0] : 0, current);
++        return false;
++    }
++
++    // [D, S, Nkv, sets]: in set 0 each head's rows are one run of D halves
++    const Qwen3LMConfig & c         = kv->cfg;
++    const size_t          row_bytes = (size_t) c.head_dim * ggml_type_size(GGML_TYPE_F16);
++    const size_t          run       = (size_t) carry * row_bytes;
++    std::vector<uint8_t>  held((size_t) c.n_layers * 2 * c.n_kv_heads * run);
++    size_t                at = 0;
++    for (int l = 0; l < c.n_layers && run > 0; l++) {
++        struct ggml_tensor * both[2] = { kv->k4[l], kv->v4[l] };
++        for (struct ggml_tensor * t : both) {
++            for (int h = 0; h < c.n_kv_heads; h++) {
++                ggml_backend_tensor_get(t, held.data() + at, (size_t) h * current * row_bytes, run);
++                at += run;
++            }
++        }
++    }
++
++    // The old sets are freed before the new one is allocated, so the two
++    // never hold memory at once
++    scope->kv           = kv;
++    scope->saved        = current;
++    kv->cfg.max_seq_len = target;
++    if (!qw3lm_kv_alloc(kv, 1)) {
++        return false;
++    }
++    at = 0;
++    for (int l = 0; l < c.n_layers && run > 0; l++) {
++        struct ggml_tensor * both[2] = { kv->k4[l], kv->v4[l] };
++        for (struct ggml_tensor * t : both) {
++            for (int h = 0; h < c.n_kv_heads; h++) {
++                ggml_backend_tensor_set(t, held.data() + at, (size_t) h * target * row_bytes, run);
++                at += run;
++            }
++        }
++    }
++    kv->pos[0] = carry;
++    fprintf(stderr, "[NAR] Cache %d -> %d rows for the synthesis, %d carried over\n", current, target, carry);
++    return true;
++}
+diff --git a/src/pipeline.h b/src/pipeline.h
+index 494d21e..4052446 100644
+--- a/src/pipeline.h
++++ b/src/pipeline.h
+@@ -17,6 +17,7 @@
+ // into the halves at load, a half under another adapter list being another
+ // module of the store.
+ 
++#include "acoustic-context.h"
+ #include "audio-resample.h"
+ #include "generate.h"
+ #include "model-store.h"
+@@ -44,6 +45,7 @@
+ // and never evicts.
+ struct Yue2PipelineParams {
+     int  max_seq    = 0;                  // 0 = model context, the whole 24576
++    int  acoustic_max_seq = 0;            // one song's synthesis may use one set this long, 0 = max_seq (acoustic-context.h)
+     int  max_batch  = 1;                  // song batch limit, one KV set per song, two under guidance
+     bool no_fa      = false;              // disable flash attention
+     bool clamp_fp16 = false;              // clamp hidden states on sub-Ampere CUDA
+@@ -564,6 +566,18 @@ static bool pipeline_generate(Yue2Pipeline *          p,
+         }
+     }
+ 
++    // One song may synthesize in a longer single cache (GROOVE patch 0004,
++    // acoustic-context.h), the sealed sequence of a generated one carried over
++    AcousticContext acoustic;
++    if (B == 1) {
++        const int prefix = (int) prefixes[0].size();
++        const int frames = (int) codes[0].tokens.size();
++        if (!acoustic_context_grow(&acoustic, &p->kv, p->params.acoustic_max_seq,
++                                   acoustic_context_rows(prefix, frames), replay ? 0 : prefix + frames + 1)) {
++            return false;
++        }
++    }
++
+     // Acoustic chunks: the context holds the prefix, the codes of the chunk
+     // and their latent block twice over, once as tokens and once as frames
+     const int context = p->kv.cfg.max_seq_len;
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index 0fae7f0..a644a61 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -43,3 +43,7 @@ target_include_directories(test-ode PRIVATE ${CMAKE_SOURCE_DIR}/src)
+ # test-lyric-topk: the per row selection of yue-attend, pure CPU, no ggml.
+ add_executable(test-lyric-topk test-lyric-topk.cpp)
+ target_include_directories(test-lyric-topk PRIVATE ${CMAKE_SOURCE_DIR}/src)
++
++# test-acoustic-context: the longer synthesis cache (GROOVE 0004), CPU backend, no model.
++add_executable(test-acoustic-context test-acoustic-context.cpp)
++link_ggml_backends(test-acoustic-context)
+diff --git a/tests/test-acoustic-context.cpp b/tests/test-acoustic-context.cpp
+new file mode 100644
+index 0000000..dca088d
+--- /dev/null
++++ b/tests/test-acoustic-context.cpp
+@@ -0,0 +1,174 @@
++// test-acoustic-context.cpp: the longer synthesis cache of GROOVE patch 0004,
++// on the CPU backend, no model.
++//
++// A cache of two short sets with known rows in set 0 grows to one longer set:
++// the carried rows keep their values and position, the set is as long as the
++// song needs (padded, never past the limit), nothing grows when the limit or
++// the song does not ask for it, and the cache is back at max_seq when the
++// scope ends.
++
++#include "acoustic-context.h"
++#include "backend.h"
++
++#include <cmath>
++#include <cstdio>
++#include <vector>
++
++static int failures = 0;
++
++static void check(bool ok, const char * what) {
++    if (!ok) {
++        fprintf(stderr, "FAIL: %s\n", what);
++        failures++;
++    }
++}
++
++static Qwen3LMConfig small_config(int max_seq) {
++    Qwen3LMConfig c = {};
++    c.n_layers      = 2;
++    c.n_kv_heads    = 3;
++    c.head_dim      = 8;
++    c.max_seq_len   = max_seq;
++    return c;
++}
++
++// The value written at (layer, k or v, head, row, d): distinct everywhere
++static float mark(int l, int kv, int h, int r, int d) {
++    return (float) (((l * 2 + kv) * 7 + h) * 1000 + r) + (float) d / 16.0f;
++}
++
++static void fill_set0(Qw3lmKvCache * kv, int rows) {
++    const Qwen3LMConfig & c = kv->cfg;
++    const int             S = c.max_seq_len;
++    std::vector<ggml_fp16_t> run((size_t) rows * c.head_dim);
++    for (int l = 0; l < c.n_layers; l++) {
++        struct ggml_tensor * both[2] = { kv->k4[l], kv->v4[l] };
++        for (int t = 0; t < 2; t++) {
++            for (int h = 0; h < c.n_kv_heads; h++) {
++                for (int r = 0; r < rows; r++) {
++                    for (int d = 0; d < c.head_dim; d++) {
++                        run[(size_t) r * c.head_dim + d] = ggml_fp32_to_fp16(mark(l, t, h, r, d));
++                    }
++                }
++                ggml_backend_tensor_set(both[t], run.data(), (size_t) h * S * c.head_dim * sizeof(ggml_fp16_t),
++                                        run.size() * sizeof(ggml_fp16_t));
++            }
++        }
++    }
++    kv->pos[0] = rows;
++}
++
++static bool set0_holds(Qw3lmKvCache * kv, int rows) {
++    const Qwen3LMConfig & c = kv->cfg;
++    const int             S = c.max_seq_len;
++    std::vector<ggml_fp16_t> run((size_t) rows * c.head_dim);
++    for (int l = 0; l < c.n_layers; l++) {
++        struct ggml_tensor * both[2] = { kv->k4[l], kv->v4[l] };
++        for (int t = 0; t < 2; t++) {
++            for (int h = 0; h < c.n_kv_heads; h++) {
++                ggml_backend_tensor_get(both[t], run.data(), (size_t) h * S * c.head_dim * sizeof(ggml_fp16_t),
++                                        run.size() * sizeof(ggml_fp16_t));
++                for (int r = 0; r < rows; r++) {
++                    for (int d = 0; d < c.head_dim; d++) {
++                        float want = ggml_fp16_to_fp32(ggml_fp32_to_fp16(mark(l, t, h, r, d)));
++                        if (ggml_fp16_to_fp32(run[(size_t) r * c.head_dim + d]) != want) {
++                            return false;
++                        }
++                    }
++                }
++            }
++        }
++    }
++    return true;
++}
++
++int main() {
++    backend_load();  // a GGML_BACKEND_DL build registers the CPU backend only once loaded
++    ggml_backend_t cpu = ggml_backend_init_by_type(GGML_BACKEND_DEVICE_TYPE_CPU, NULL);
++    if (!cpu) {
++        fprintf(stderr, "no CPU backend\n");
++        return 1;
++    }
++
++    // A generated song: 40 rows sealed in set 0 of two 64-row sets, a song
++    // that needs 300 rows in one chunk, a limit of 1024
++    {
++        Qw3lmKvCache kv;
++        qw3lm_kv_init(&kv, small_config(64), cpu);
++        check(qw3lm_kv_alloc(&kv, 2), "alloc two sets");
++        fill_set0(&kv, 40);
++        {
++            AcousticContext scope;
++            check(acoustic_context_grow(&scope, &kv, 1024, 300, 40), "grow");
++            check(kv.cfg.max_seq_len == 512, "padded to 256 rows: 300 -> 512");
++            check(kv.n_sets == 1, "one set");
++            check(kv.pos[0] == 40, "position carried over");
++            check(set0_holds(&kv, 40), "rows carried over");
++        }
++        check(kv.cfg.max_seq_len == 64, "back to max_seq after the scope");
++        check(kv.n_sets == 0 && kv.buf == nullptr, "the longer set is freed");
++        qw3lm_kv_free(&kv);
++    }
++
++    // The limit caps the set: a song longer than it is chunked in it
++    {
++        Qw3lmKvCache kv;
++        qw3lm_kv_init(&kv, small_config(64), cpu);
++        check(qw3lm_kv_alloc(&kv, 2), "alloc two sets");
++        fill_set0(&kv, 50);
++        AcousticContext scope;
++        check(acoustic_context_grow(&scope, &kv, 200, 5000, 50), "grow to the limit");
++        check(kv.cfg.max_seq_len == 200, "capped at the limit");
++        check(set0_holds(&kv, 50), "rows carried over under the cap");
++        qw3lm_kv_free(&kv);
++    }
++
++    // A replay carries nothing: the set is fresh and empty
++    {
++        Qw3lmKvCache kv;
++        qw3lm_kv_init(&kv, small_config(64), cpu);
++        AcousticContext scope;
++        check(acoustic_context_grow(&scope, &kv, 1024, 100, 0), "grow for a replay");
++        check(kv.cfg.max_seq_len == 256 && kv.n_sets == 1 && kv.pos[0] == 0, "fresh set of 256 rows");
++        qw3lm_kv_free(&kv);
++    }
++
++    // Nothing changes without a limit, or when the song fits already
++    {
++        Qw3lmKvCache kv;
++        qw3lm_kv_init(&kv, small_config(64), cpu);
++        check(qw3lm_kv_alloc(&kv, 2), "alloc two sets");
++        fill_set0(&kv, 30);
++        {
++            AcousticContext scope;
++            check(acoustic_context_grow(&scope, &kv, 0, 300, 30), "no limit");
++            check(acoustic_context_grow(&scope, &kv, 1024, 60, 30), "fits already");
++            check(kv.cfg.max_seq_len == 64 && kv.n_sets == 2 && set0_holds(&kv, 30), "cache untouched");
++            check(scope.saved == 0, "nothing to restore");
++        }
++        check(kv.n_sets == 2, "still allocated after the scope");
++        qw3lm_kv_free(&kv);
++    }
++
++    // More rows to carry than set 0 holds is refused, the cache untouched
++    {
++        Qw3lmKvCache kv;
++        qw3lm_kv_init(&kv, small_config(64), cpu);
++        check(qw3lm_kv_alloc(&kv, 2), "alloc two sets");
++        fill_set0(&kv, 20);
++        AcousticContext scope;
++        check(!acoustic_context_grow(&scope, &kv, 1024, 300, 21), "refused");
++        check(kv.cfg.max_seq_len == 64 && kv.n_sets == 2, "cache untouched after a refusal");
++        qw3lm_kv_free(&kv);
++    }
++
++    check(acoustic_context_rows(786, 1000) == 2789, "rows for one chunk: prefix + 2 frames + 3");
++
++    ggml_backend_free(cpu);
++    if (failures) {
++        fprintf(stderr, "%d failure(s)\n", failures);
++        return 1;
++    }
++    printf("test-acoustic-context: all checks passed\n");
++    return 0;
++}
+diff --git a/tools/yue-synth.cpp b/tools/yue-synth.cpp
+index 990c7b6..aa2512e 100644
+--- a/tools/yue-synth.cpp
++++ b/tools/yue-synth.cpp
+@@ -57,6 +57,7 @@ static void print_usage(const char * prog) {
+             "  --tokens <path>        Also write the semantic stream (CSV)\n"
+             "  --latent <path>        Also write the acoustic latents (.vae)\n"
+             "  --max-seq <N>          KV cache size (default: model context)\n"
++            "  --acoustic-max-seq <N> One song's synthesis may use one cache set this long (default: max-seq)\n"
+             "  --vae-core <N>         VAE tile core frames (default: 512)\n"
+             "  --vae-halo <N>         VAE tile halo frames (default: 16)\n"
+             "  --no-fa                Disable flash attention\n"
+@@ -120,6 +121,8 @@ int main(int argc, char ** argv) {
+             params.adapters_dir = argv[++i];
+         } else if (!strcmp(argv[i], "--max-seq") && !last) {
+             params.max_seq = atoi(argv[++i]);
++        } else if (!strcmp(argv[i], "--acoustic-max-seq") && !last) {
++            params.acoustic_max_seq = atoi(argv[++i]);
+         } else if (!strcmp(argv[i], "--vae-core") && !last) {
+             params.vae_core = atoi(argv[++i]);
+         } else if (!strcmp(argv[i], "--vae-halo") && !last) {

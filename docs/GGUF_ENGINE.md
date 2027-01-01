@@ -178,6 +178,15 @@ one line in the log and STATUS saying the engine would fit better; nothing else 
   (`max_seq`, `semantic_budget_cap`). `YUE2_GROOVE_GGUF_MAX_SEQ` sets the cap on any card. Measured
   on an RTX 2070 8 GB: the reference request ended by itself at 4:51, one second under the cap,
   at 6.1 GB peak with the desktop.
+- **The acoustic stage under the cap.** yue2.cpp renders the acoustic stage in chunks of
+  `(context - prefix - 3) / 2` frames, joined as they are. At the full context a song is one chunk;
+  under the 12 288 cap the join fell about three minutes into a long song and could be heard there
+  (issue #36, fixed in 1.0.26). The semantic stage needs two KV sets under guidance, the acoustic
+  stage one, so with yue2.cpp `dda3571-g3` the engine passes `--acoustic-max-seq` (twice the cap,
+  24 576 at most): after the semantic stage the cache is allocated again as one set of just the rows
+  the song needs, in no more memory than the two capped sets took, and the song renders in one
+  chunk as on a large card (engine/yue2cpp, patch 0004). `config.json` records it
+  (`acoustic_max_seq`). An older engine build keeps the chunks.
 
 - DEVICE does not apply either: yue2.cpp picks the best backend it finds (Metal / CUDA / Vulkan /
   CPU). An explicit `--device cpu` or `mps` does keep BACKEND=auto on the PyTorch engine — the
@@ -201,7 +210,8 @@ model-written score from the validation runs (28 of 28, CUDA and MPS) the two ar
 model writes canonical tokenizations — and an external score is re-tokenized by upstream itself. For an exact record set
 `YUE2_GROOVE_GGUF_EXACT_IDS=1`: the engine's own ids are read from its debug dump (a few hundred MB
 of scratch per song, deleted afterwards), parsed at the protocol's markers (the dump holds the first
-acoustic chunk, which is the whole song unless `max_seq` splits it) and checked against the returned
+acoustic chunk, which is the whole song unless `max_seq` splits it on an engine build without
+`--acoustic-max-seq`) and checked against the returned
 semantic stream; the run then records `"engine"` and whether they matched the re-tokenization. If
 the exact ids were asked for and cannot be obtained, the run fails rather than recording a guess.
 
