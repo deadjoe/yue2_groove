@@ -293,6 +293,9 @@ HEAD_HTML += _static_script("library.js")
 
 HEAD_HTML += _static_script("current-work.js")
 
+# 02 COVER: ZOOM OUT on the SOURCE AUDIO waveform (issue #40)
+HEAD_HTML += _static_script("waveform-zoom.js")
+
 # ── SONG / STUDIO view switch ──────────────────────────────────────────────
 # The two roots are always mounted; the view is a class on <html> so a switch
 # never remounts the Studio Blocks (see docs/VIEW_SWITCH_PREFLIGHT.md).  The
