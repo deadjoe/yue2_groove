@@ -444,3 +444,25 @@ def test_backend_dropdown_offers_vllm_only_when_importable() -> None:
         c for c in demo.blocks.values() if isinstance(c, gr.Dropdown) and c.label == "BACKEND"
     )
     assert [value for _, value in backend.choices] == webui.runtime.BACKEND_CHOICES
+
+
+def test_cover_source_audio_has_the_zoom_out_button() -> None:
+    """Issue #40: a long SOURCE AUDIO scrolls in the player; waveform-zoom.js adds a zoom-out
+    button next to the trim buttons. It finds the player by elem_id, so the two must agree."""
+    import re
+
+    import gradio as gr
+
+    demo = build()
+    players = {
+        c.elem_id: c
+        for c in demo.blocks.values()
+        if getattr(c, "elem_id", None) == "bb-cover-audio"
+    }
+    assert isinstance(players.get("bb-cover-audio"), gr.Audio)
+    assert players["bb-cover-audio"].label == "SOURCE AUDIO"
+    script = config.static_text("waveform-zoom.js")
+    hosts = re.search(r"var HOSTS = \[([^\]]*)\]", script)
+    assert hosts and "'bb-cover-audio'" in hosts.group(1)
+    # the row it joins: Gradio's own trim buttons, in both modes of the player
+    assert "name === 'Trim' || name === 'Trim audio to selection'" in script

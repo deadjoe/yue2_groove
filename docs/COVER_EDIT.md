@@ -68,7 +68,9 @@ tab reports a configuration error and every other tab keeps working.
 
 ## 2. 02 COVER — audio to a cover song
 
-1. **SOURCE AUDIO** — upload a reference recording (wav/mp3/flac; decoded to mono 24 kHz).
+1. **SOURCE AUDIO** — upload a reference recording (wav/mp3/flac; decoded to mono 24 kHz). A long
+   recording scrolls in the player; the magnifier button next to the trim buttons zooms out to fit
+   the whole song, so a trim region can be dragged across all of it (click again to zoom back in).
    Already have a score? SKIP the audio: **SOURCE WORK → REFRESH → LOAD ABC** fills COVER ABC
    (and STYLE/LYRICS when the source has them) from any saved work or transcription, so a
    transcription survives a page reload; **SEND TO EDIT** hands the current score to 03 EDIT with
